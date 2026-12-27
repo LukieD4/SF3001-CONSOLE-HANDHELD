@@ -1,25 +1,33 @@
-# SF3001
+<h1 align="center">SF3001</h1>
 
-Custom firmware for the SF3000 handheld, by LukieD4.
+<p align="center">Custom firmware for the SF3000 handheld, by <b>LukieD4</b>.</p>
 
-Brought with more features that the original never provided!
+<p align="center">
+  <a href="release/README.md">Building and releases</a> &nbsp;·&nbsp;
+  <a href="pc/README.md">The Windows app</a> &nbsp;·&nbsp;
+  <a href="#licence">Licence</a>
+</p>
 
-![Silent Hill started from the SF3001 menu, recorded on the console](images/gameplay.webp)
-![The SF3001 app for Windows, showing the album](images/windows-app.png)
+https://github.com/user-attachments/assets/3178a70f-f6e9-4119-af0c-4fed4996734e
 
-## More
+<h2 align="center">Recording &amp; Screenshotting<br><sub>now available!</sub></h2>
 
-- [Building and releases](release/README.md)
-- [The Windows app](pc/README.md)
+<p align="center">
+  <img width="43%" alt="Recording and screenshots on SF3001" src="https://github.com/user-attachments/assets/721ddc48-9400-4d85-bf94-1e3ae9eb86f6">
+  <img width="54%" alt="The SF3001 app for Windows, showing the album" src="https://github.com/user-attachments/assets/0a34e601-28b5-4246-be91-b7d2c00c5215">
+</p>
 
 ## Licence
 
-**SF3001 by LukieD4**, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Use it, share it, change it and sell it, as long as you credit LukieD4, refer to the digital LICENCE file for further detail.
+**SF3001 by LukieD4**, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Use it, share it, change it and sell it, as long as you credit LukieD4. See the [LICENSE](LICENSE) file for the exact terms.
 
-`LICENSE` has the exact terms. They do not cover the parts by others, which keep their own licences:
+<details>
+<summary><b>Parts by others</b> (they keep their own licences)</summary>
 
 - RetroArch (GPL 3 or later) and PCSX ReARMed (GPL 2 or later), with our changes to them in `port/files`, `port/apply.py`, `port/colour` and `port/apply_psx.py`. Exact versions: `release/sources.txt`
 - stb_image, stb_vorbis, dr_flac, dr_mp3 (public domain or MIT), in `port/media/third`, and the Adobe Glyph List (BSD) in `port/media/names.h`
 - Fonts: Bitstream Vera and DejaVu, with their licences beside them
+
+</details>
 
 The factory firmware is not ours and not included. It can be found at [game-de-it's releases](https://github.com/game-de-it/testrepo/releases?page=3#release-SF3000_StockOS). SF3001 is not connected with Data Frog.
