@@ -1,0 +1,8 @@
+# One line per console: name | icon | emulator | file types, best first | folders
+# A console only shows when its emulator is in retroarch/cores and it has games.
+PlayStation | disc | pcsx_rearmed_libretro.so | m3u cue chd pbp iso img bin | PS roms
+Nintendo | cart | fceumm_libretro.so | nes fds | FC roms
+Super Nintendo | cart | snes9x2005_libretro.so | sfc smc | SFC roms
+Game Boy | cart | gambatte_libretro.so | gb gbc | GB GBC roms
+Game Boy Advance | cart | gpsp_libretro.so | gba | GBA roms
+Mega Drive | cart | picodrive_libretro.so | md gen smd 32x sms | MD SMS roms

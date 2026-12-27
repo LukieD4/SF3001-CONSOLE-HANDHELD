@@ -1,0 +1,7 @@
+display_name = "SF3000 (Colour Test)"
+corename = "SF3000 Colour Test"
+categories = "Utility"
+supported_extensions = "colour"
+license = "GPLv3"
+savestate = "false"
+is_experimental = "false"

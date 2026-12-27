@@ -1,0 +1,5 @@
+pcsx_rearmed_drc = "enabled"
+pcsx_rearmed_dithering = "enabled"
+pcsx_rearmed_frameskip_type = "auto"
+pcsx_rearmed_spu_interpolation = "off"
+pcsx_rearmed_spu_reverb = "disabled"

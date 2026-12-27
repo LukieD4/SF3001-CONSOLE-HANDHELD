@@ -1,0 +1,11 @@
+# Scripts for Linux and the console must keep Unix line ends, also on Windows
+* text=auto
+*.sh text eol=lf
+port/** text=auto eol=lf
+docker/** text=auto eol=lf
+*.bat text eol=crlf
+*.patch binary
+*.ttf binary
+*.png binary
+*.ico binary
+*.wav binary

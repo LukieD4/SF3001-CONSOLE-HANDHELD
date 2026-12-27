@@ -1,0 +1,27 @@
+# By hand (Actions > Release > Run workflow): the files of the test build, unchanged, become the newest release. The PC app offers it from then on.
+name: Release
+on:
+  workflow_dispatch:
+    inputs:
+      notes: { description: 'What is new, in one short line. The PC app shows it.', required: true, type: string }
+concurrency: { group: build }
+permissions: { contents: write }
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env: { GH_TOKEN: '${{ github.token }}', GH_REPO: '${{ github.repository }}', NOTES: '${{ inputs.notes }}' }
+    steps:
+      - run: |
+          gh release download test --dir out
+          COMMIT=$(gh api "repos/$GH_REPO/git/ref/tags/test" --jq .object.sha)
+          python3 - <<'PY'
+          import hashlib, json, os
+          p = 'out/update.json'; u = json.load(open(p)); u['notes'] = ' '.join(os.environ['NOTES'].split())[:90]
+          for a in (u['exe'], u['firmware']):
+              d = open('out/' + a['name'], 'rb').read(); assert (len(d), hashlib.sha256(d).hexdigest()) == (a['size'], a['sha256']), a['name']
+          json.dump(u, open(p, 'w'), indent=1); open('tag', 'w').write(u['tag']); open('title', 'w').write(f"Build {u['build']}, app {u['app']}")
+          PY
+          if gh release view "$(cat tag)" > /dev/null 2>&1; then echo "::error::$(cat tag) is already released. Raise the build number (port/bump.py) or the app's version (pc/src/version.h), and push."; exit 1; fi
+          printf '%s\n\nTo update: open SF3001_PC_APPLICATION.EXE with the card in the PC. For cards that already have SF3001.\n\nSF3001 by LukieD4, CC BY 4.0: credit required, in the source and on the display, see LICENSE. RetroArch and PCSX ReARMed are under the GPL. Source of everything: this repository at commit %s, with those two in the versions named in release/sources.txt.\n' "$NOTES" "$COMMIT" > notes
+          gh release create "$(cat tag)" out/* --latest --target "$COMMIT" --title "$(cat title)" --notes-file notes

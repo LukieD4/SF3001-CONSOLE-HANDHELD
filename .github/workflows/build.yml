@@ -1,0 +1,58 @@
+# Every push: builds the console's programs and the PC app from scratch and puts them in the pre-release "test".
+# The PC app never offers that one. release.yml turns it into a real release.
+name: Test build
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'LICENSE', 'LICENSES/**', '.gitignore']
+  workflow_dispatch:
+concurrency: { group: build, cancel-in-progress: true }
+permissions: { contents: read }
+jobs:
+  console:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.14' }
+      - run: pip install numpy==2.5.3 pillow==12.3.0
+      - name: Toolchain and sources, from last time
+        uses: actions/cache@v4
+        with:
+          path: ~/dl/sdk
+          key: sdk-${{ hashFiles('release/sources.txt', 'release/fetch.sh') }}
+      - run: bash release/fetch.sh ~/dl
+      - run: mkdir -p ~/work ~/out && bash release/build.sh ~/dl ~/dl/sdk ~/work ~/out
+      - uses: actions/upload-artifact@v4
+        with: { name: console, path: ~/out, retention-days: 7 }
+  app:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.14' }
+      - run: pip install numpy==2.5.3 pillow==12.3.0
+      - run: python port/front/assets.py build/front
+      - run: python -I pc/res/make.py build/pc
+      - run: pc\build.bat
+        shell: cmd
+      - uses: actions/upload-artifact@v4
+        with: { name: app, path: build/pc/SF3001_PC_APPLICATION.EXE, retention-days: 7 }
+  publish:
+    needs: [console, app]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: got }
+      - run: python3 release/package.py got/console got/app/SF3001_PC_APPLICATION.EXE out
+      - name: Replace the test build
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          NAME=$(python3 -c "import json; u=json.load(open('out/update.json')); print('Test build', u['build'], 'with app', u['app'])")
+          gh release delete test --yes --cleanup-tag || true
+          gh release create test out/* --prerelease --target "$GITHUB_SHA" --title "$NAME" --notes "Made by itself from commit $GITHUB_SHA. Not tried on a console yet, and not offered as an update."

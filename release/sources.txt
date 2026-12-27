@@ -1,0 +1,4 @@
+# What the console's programs are built from: name, address, exact version (a git commit, or the SHA-256 of a file)
+RETROARCH https://github.com/libretro/RetroArch.git 69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576
+PCSX https://github.com/libretro/pcsx_rearmed.git e18c57469424764a191275868fa292da5899cb42
+TOOLCHAIN https://github.com/game-de-it/sf3000/releases/download/sf3000_toolchain_v0.1/mipsel-buildroot-linux-gnu_sdk-buildroot.tar.gz 4cc8c30895c99e924b676d68e93e4e2b1795ee63b112b1d50857b871ed3e46ce

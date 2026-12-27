@@ -1,0 +1,79 @@
+# This repository is public, and this folder also holds card backups, logs,
+# saved games, downloads and test builds. So: everything stays out, except what
+# is named here. A new folder at the top has to be added below to be uploaded.
+/*
+!/.gitignore
+!/.gitattributes
+!/.github/
+!/README.md
+!/LICENSE
+!/LICENSES/
+!/docker/
+!/images/
+!/pc/
+!/port/
+!/release/
+!/test/
+!/tools/
+
+# Downloaded comics, and what people make with the tools
+/tools/pool2pdf/comics/
+*.pdf
+*.cbz
+*.cbr
+*.cb7
+*.epub
+
+# Made by a build, or by a program that ran. Finished programs go in Releases.
+__pycache__/
+*.py[cod]
+*.exe
+*.EXE
+*.dll
+*.so
+*.o
+*.obj
+*.pdb
+*.res
+*.elf
+*.debug
+*.zip
+*.gz
+*.7z
+*.xpi
+
+# Console content: games, factory firmware, save files, recordings
+*.iso
+*.chd
+*.pbp
+*.cue
+*.bin
+*.img
+*.srm
+*.state
+*.raw
+*.avi
+*.mp4
+/**/cubevol
+/**/rkgame
+/**/icube
+lock.txt
+
+# Keys: never, whatever the folder
+*.pem
+*.key
+*.pfx
+*.p12
+.env
+.env.*
+
+# Windows, editors
+Thumbs.db
+desktop.ini
+.vs/
+.vscode/
+.idea/
+*.tmp
+*.log
+*.bak
+*~

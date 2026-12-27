@@ -1,0 +1,94 @@
+SF3001
+Copyright (c) 2026 LukieD4
+https://github.com/LukieD4/SF3001-CONSOLE-HANDHELD
+
+SF3001 is licensed under the Creative Commons Attribution 4.0 International
+licence (CC BY 4.0), except for the parts listed under "Parts by others" below.
+
+    Full text:  LICENSES/CC-BY-4.0.txt
+    Online:     https://creativecommons.org/licenses/by/4.0/
+
+In short (the full text is what counts):
+
+  - You may use, copy, share, change and sell SF3001, also commercially.
+  - You must credit LukieD4, in the way described here.
+  - It comes as it is, without any warranty.
+
+
+HOW TO CREDIT
+
+This is the manner of attribution that the licensor requests under section
+3(a)(1) of the licence. It applies when you share SF3001, or anything that
+contains or is made from it, changed or not.
+
+1. In the source.
+   Keep this file and its copyright notice. Name LukieD4, with the address
+   above, in the README or the main source file of your project. If you
+   changed something, say so.
+
+2. On the display.
+   Software or a device that uses SF3001 and has a display must show this
+   credit on that display:
+
+       SF3001 by LukieD4
+
+   "Contains SF3001 by LukieD4" or "Based on SF3001 by LukieD4" are fine too.
+   Put it on the start-up screen, or on an "About" or "Credits" page that
+   every user can open from the software's own menus. It must be readable by a
+   person, which means all of this at the same time:
+
+     - The display is switched on, at a brightness and contrast at which the
+       credit can be read.
+     - Size: at least 2.5% of the shorter side of the display, measured from
+       the top of the "S" to the bottom of the "y". For software in a window,
+       the shorter side of the window counts. The credit is also no smaller
+       than the ordinary text around it.
+     - Time: at least 1 second without a break. Only the time during which the
+       whole credit can be read counts, so not while it fades or moves in or
+       out. On a page that the user opens, it stays for as long as the page is
+       open.
+     - It is complete, and nothing covers it, hides it or cuts it off.
+
+   Do not remove it, and do not give users a setting that does.
+
+3. Without a display.
+   Put the same words where people get the software or the device: its
+   documentation, download page or packaging.
+
+The credit may not suggest that LukieD4 supports you or your project.
+
+To use SF3001 without this credit, ask LukieD4 first, through the address above.
+
+
+PARTS BY OTHERS
+
+These keep their own licences. The credit terms above do not apply to them, and
+nothing here limits the rights their licences give you.
+
+  GNU General Public License, version 3 or later (LICENSES/GPL-3.0.txt)
+    port/files/, port/apply.py, port/colour/
+    The program "retroarch" built from them and RetroArch
+    (https://github.com/libretro/RetroArch)
+
+  GNU General Public License, version 2 or later
+    port/apply_psx.py
+    The program "pcsx_rearmed_libretro.so" built from it and PCSX ReARMed
+    (https://github.com/libretro/pcsx_rearmed)
+
+  Public domain, MIT or similar, as written in each file
+    port/media/third/ (stb_image, stb_vorbis, dr_flac, dr_mp3, retro_inline)
+
+  Adobe Glyph List, Copyright Adobe Systems, BSD licence
+    port/media/names.h
+
+  Fonts, with their licences beside them
+    port/front/Vera.ttf (Bitstream Vera), port/media/fonts/ (DejaVu)
+
+The exact versions of RetroArch and PCSX ReARMed are in release/sources.txt.
+
+Two small files in port/files/audio/drivers/, sf3000_music.h and sf3000_tap.h,
+are by LukieD4 and are used on both sides. Take them under the GPL as part of
+RetroArch, or under CC BY 4.0 as part of SF3001.
+
+The factory firmware of the console is not part of SF3001 and is not licensed
+here. SF3001 is not connected with Data Frog, RetroArch or PCSX ReARMed.
