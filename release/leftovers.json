@@ -1,0 +1,10 @@
+{
+ "about": "Things on a card that nothing uses any more. Read by tools/clean_card.py. 'empty': folders removed only when nothing is in them. 'files': removed only when the contents are exactly these (SHA-256). 'ours': test files of ours from before there were releases.",
+ "empty": ["000", "001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012", "013"],
+ "files": {
+  "chkdsk.exe": "b825e4bb74036156a48f03eff9244091e1fc1cfd4e183062e267a6c091b7e263",
+  "Chkdsk.bat": "a9f25897f089afdbac4b41ad608bb45771f096a3d93527b79550aa42f2d9dcd1",
+  "bios/bisrv.asd": "f8ff655636b00e8dde152366356a8861879a43fe3686a36f0093e281716cfaad"
+ },
+ "ours": ["retroarch/test", "retroarch/cores/sf3000_colour_libretro.so", "retroarch/info/sf3000_colour_libretro.info", "retroarch/playlists/SF3000 test.lpl", "retroarch/saves/SF3000 Colour Test", "retroarch/states/SF3000 Colour Test"]
+}

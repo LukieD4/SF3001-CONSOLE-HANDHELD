@@ -28,6 +28,9 @@ use() {	# processor time of every program so far, in 1/100 s
 
 back() {
 	trap - EXIT
+	exec 8>&-
+	rm -f /tmp/turn	# the original menu only knows its own way up
+	[ -p /tmp/osd ] && ( echo "turn 0" > /tmp/osd ) &
 	: > /tmp/ra_back
 	# Hide autorun until the next power-on. This covers the settings file with a copy in memory; the card is not changed.
 	sed 's/<autorun file="[^"]*"/<autorun file=""/' $CG/setting.xml > /tmp/ra_setting.xml &&
@@ -43,6 +46,8 @@ back() {
 }
 
 killall -STOP icube
+# The screen stays open from here on. Without this nobody holds it between two of our programs, and the display may go black for a moment
+( : 8<> /dev/fb0 ) 2> /dev/null && exec 8<> /dev/fb0
 trap back EXIT
 trap 'exit 1' HUP INT TERM
 mkdir -p $RA/logs
@@ -74,26 +79,79 @@ saver() {	# beside the menu, music, books: the log goes to the card, in case the
 	SAVER=$!
 }
 
-retro() {	# retro [emulator game]
-	echo "== RetroArch $2" >> $LOG
-	GAME=$2
+# A game that is set aside sleeps in memory while our menu runs (sf3000_joypad.c in RetroArch). PARKED is its process number;
+# /tmp/parked tells the menu: number, emulator, game. The pipe /tmp/park takes "go" or "quit".
+PARKED=
+rm -f /tmp/parked /tmp/park.ok /tmp/park
+mknod /tmp/park p
+trap : USR1	# RetroArch says that it is asleep: this only ends the "wait"
+
+follow() {	# waits until RetroArch ends or is set aside
 	FROM=$(seconds)
-	use >> $LOG
-	[ -f $RA/profile ] && export SF3000_PROFILE=1	# a file with this name turns the speed measurements on
-	if [ -n "$2" ]; then set -- -L "$1" "$2"; else set --; fi
-	[ -f /tmp/front.cfg ] && set -- --appendconfig /tmp/front.cfg "$@"	# our menu's own settings
-	LD_LIBRARY_PATH=/lib:/usr/lib HOME=$RA ./retroarch --verbose --config $RA/retroarch.cfg "$@" >> $LOG 2>&1 &
-	PID=$!
 	( while sleep 60; do played; keep_logs; settle; done ) > /dev/null 2>&1 &	# in case the power goes off
 	SAVER=$!
-	wait $PID
-	CODE=$?
+	while :; do
+		wait $PID
+		CODE=$?
+		[ -e /tmp/park.ok ] && break
+		kill -0 $PID 2> /dev/null || break
+	done
 	kill $SAVER
+	if [ -e /tmp/park.ok ]; then
+		rm -f /tmp/park.ok
+		played
+		PARKED=$PID
+		printf '%s\n%s\n%s\n' "$PID" "$CORE" "$GAME" > /tmp/parked
+		{ use; echo "== game set aside, $(grep MemAvailable /proc/meminfo), its own $(grep VmRSS /proc/$PID/status)"; } >> $LOG
+		keep_logs; settle
+		return 0
+	fi
 	[ $CODE = 0 ] && played
 	{ use; echo "== RetroArch ended with code $CODE"; } >> $LOG
 	keep_logs; settle
 	[ $(wc -c < $LOG) -lt 3000000 ] || { : > $LOG; rm -f $LOG.seen; }	# many games in one sitting
 	return $CODE
+}
+
+go_on() {	# back to the game that is set aside
+	PID=$PARKED
+	PARKED=
+	rm -f /tmp/parked
+	{ use; echo "== back to the game"; } >> $LOG
+	( echo go > /tmp/park ) &
+	WORD=$!
+	follow
+	CODE=$?
+	kill $WORD 2> /dev/null	# only still there if the game was gone
+	return $CODE
+}
+
+let_go() {	# ends the game that is set aside; it has saved everything already
+	[ -n "$PARKED" ] || return
+	rm -f /tmp/parked
+	( echo quit > /tmp/park ) &
+	WORD=$!
+	( sleep 8; kill -9 $PARKED ) 2> /dev/null &
+	LATE=$!
+	while kill -0 $PARKED 2> /dev/null; do wait $PARKED; CODE=$?; done
+	kill $WORD $LATE 2> /dev/null
+	PARKED=
+	echo "== the game that was set aside ended with code $CODE" >> $LOG
+	keep_logs; settle
+}
+
+retro() {	# retro [emulator game]
+	let_go
+	echo "== RetroArch $2" >> $LOG
+	CORE=$1
+	GAME=$2
+	use >> $LOG
+	[ -f $RA/profile ] && export SF3000_PROFILE=1	# a file with this name turns the speed measurements on
+	if [ -n "$2" ]; then export SF3000_PARK=$$; set -- -L "$1" "$2"; else unset SF3000_PARK; set --; fi
+	[ -f /tmp/front.cfg ] && set -- --appendconfig /tmp/front.cfg "$@"	# our menu's own settings
+	LD_LIBRARY_PATH=/lib:/usr/lib HOME=$RA ./retroarch --verbose --config $RA/retroarch.cfg "$@" >> $LOG 2>&1 &
+	PID=$!
+	follow
 }
 
 cd $RA
@@ -110,8 +168,10 @@ while :; do
 	10) { read -r CORE; read -r GAME; } < /tmp/front_run
 	    retro "$CORE" "$GAME" || SHOW=failed ;;
 	11) retro ;;
-	12) break ;;
+	12) let_go; break ;;
+	15) go_on ;;
 	14) use >> $LOG	# pictures, music, films, books
+	    while read -r A B C; do [ "$A" = MemAvailable: ] && [ $B -lt 40000 ] && let_go; done < /proc/meminfo	# too little memory for both
 	    saver
 	    LD_LIBRARY_PATH=/lib:/usr/lib:$CG/usr/lib ./menu/media >> $LOG 2>&1 && SHOW=media || SHOW="media failed"
 	    kill $SAVER; { use; echo "== media ended: $SHOW"; } >> $LOG ;;
@@ -119,7 +179,7 @@ while :; do
 		echo "rec off" > /tmp/osd &
 		for i in 1 2 3 4 5 6; do [ -e /tmp/rec.on ] && sleep 1; done
 	    fi
-	    echo "== restart" >> $LOG; keep_logs; settle
+	    let_go; echo "== restart" >> $LOG; keep_logs; settle
 	    mount -o remount,ro /mnt/sdcard	# leaves the card tidy
 	    /sbin/reboot -f || reboot -f
 	    sleep 5; mount -o remount,rw /mnt/sdcard; SHOW=off ;;	# only gets here if it refused

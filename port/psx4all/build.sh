@@ -1,0 +1,11 @@
+#!/bin/bash
+# Build pcsx4all as a RetroArch core. Runs in the sf3000-build container. /src = pcsx4all (read-only), /work/psx = PCSX ReARMed's tree (for libretro.h), /out
+export PATH=/opt/sdk/mipsel-buildroot-linux-gnu_sdk-buildroot/bin:$PATH; export X=mips-mti-linux-gnu- B=/tmp/p4; mkdir -p $B/o; cp -r /src/. $B/; python3 -I /port/psx4all/apply.py $B || exit 1; cd $B; cp /port/psx4all/libretro.c src/; cp /work/psx/deps/libretro-common/include/libretro.h src/
+export C="-mips32r2 -mtune=74kc -EL -O2 -fPIC -std=gnu99 -fno-strict-aliasing -fcommon -w -include /port/psx4all/config.h $MORE -I/port/psx4all/stub -Isrc -Isrc/port/sdl -Isrc/port/common -Isrc/plugin_lib -Isrc/spu/spu_pcsxrearmed -Isrc/gpu/gpu_unai"
+S="libretro.c r3000a.c misc.c plugins.c psxmem.c psxhw.c psxcounters.c psxdma.c psxbios.c psxhle.c psxevents.c psxcommon.c psxinterpreter.c mdec.c decode_xa.c cdriso.c cdrom.c ppf.c sio.c pad.c gte.c cheat.c
+ recompiler/mips/recompiler.c recompiler/mips/host_asm.S recompiler/mips/mem_mapping.c recompiler/mips/mips_codegen.c recompiler/mips/mips_disasm.c gpu/gpu_unai/gpulib_if.cpp gpu/gpulib/gpu.c port/common/cdrom_hacks.c
+ spu/spu_pcsxrearmed/spu.c spu/spu_pcsxrearmed/dma.c spu/spu_pcsxrearmed/freeze.c spu/spu_pcsxrearmed/out.c spu/spu_pcsxrearmed/nullsnd.c spu/spu_pcsxrearmed/registers.c"
+one() { case $1 in *.cpp) ${X}g++ ${C/-std=gnu99/-std=gnu++98} -fno-rtti -fno-exceptions -c src/$1 -o o/${1//\//_}.o;; *) ${X}gcc $C -c src/$1 -o o/${1//\//_}.o;; esac 2>&1; }; export -f one
+echo $S | tr ' ' '\n' | xargs -P 6 -I{} bash -c 'one {}' > /out/psx4all.log; if grep -qE "error|Error" /out/psx4all.log; then grep -E "error|Error" /out/psx4all.log | head -${LINES_:-25}; exit 1; fi
+${X}gcc -EL -mips32r2 -shared -Wl,--no-undefined -Wl,-Bsymbolic -Wl,--version-script=/work/psx/frontend/libretro-version-script -o o/core.so o/*.o -lz -lm -lrt -lpthread > /out/link.log 2>&1 || { grep -oE "undefined reference to .*|.*rror.*|.*cannot.*|multiple def.*" /out/link.log | sort | uniq -c | head -40; exit 1; }
+${X}strip --strip-unneeded -o /out/pcsx4all_libretro.so o/core.so; cp o/core.so /out/pcsx4all_full.so; ls -l /out/pcsx4all_libretro.so; ${X}readelf -d /out/pcsx4all_libretro.so | grep -E "NEEDED|TEXTREL"; ${X}readelf -V /out/pcsx4all_libretro.so | grep -oE 'GLIBC_[0-9.]+' | sort -uV | tail -2

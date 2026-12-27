@@ -58,7 +58,9 @@ def film(p): p.box(10, 20, 90, 80, 8); [p.box(x, y, x + 8, y + 7, 1.5, 0) for x 
 def book(p): p.poly([(50, 28), (38, 20), (10, 20), (10, 76), (38, 76), (50, 84)]); p.poly([(50, 28), (62, 20), (90, 20), (90, 76), (62, 76), (50, 84)]); p.line([(50, 30), (50, 82)], 4, 0); [p.line([(18, y), (40, y + 2)], 3.5, 0) for y in (35, 47, 59)]; [p.line([(60, y + 2), (82, y)], 3.5, 0) for y in (35, 47, 59)]
 def camera(p): p.box(8, 28, 92, 82, 10); p.box(34, 17, 66, 34, 5); p.dot(50, 55, 19, 0); p.dot(50, 55, 12)
 def lock(p): p.arc(50, 37, 21, 180, 360, 9); p.box(24.5, 36, 33.5, 52); p.box(66.5, 36, 75.5, 52); p.box(17, 46, 83, 90, 10); p.dot(50, 63, 6.5, 0); p.line([(50, 63), (50, 75)], 5.5, 0)
-ICONS = dict(gear=gear, photo=photo, note=note, film=film, book=book, camera=camera, clock=clock, disc=disc, cart=cart, tools=tools, palette=palette, sound=sound, spark=spark, info=info, door=door, pad=pad, moon=moon, power=power, play=play, lines=rows_, sun=sun, leaf=leaf, heart=heart, dice=dice, pulse=pulse, lock=lock)
+def globe(p): p.ring(50, 50, 39, 7); p.d.ellipse(p.p((31, 11, 69, 89)), outline=255, width=6 * S); p.line([(13, 50), (87, 50)], 6); p.line([(20, 30), (80, 30)], 5); p.line([(20, 70), (80, 70)], 5)
+def turn(p): p.box(30, 36, 70, 64, 5); p.box(36, 42, 64, 58, 2, 0); p.arc(50, 50, 38, 200, 330, 7); p.poly([(72, 34), (95, 36), (88, 14)]); p.arc(50, 50, 38, 20, 150, 7); p.poly([(28, 66), (5, 64), (12, 86)])
+ICONS = dict(gear=gear, photo=photo, note=note, film=film, book=book, camera=camera, clock=clock, disc=disc, cart=cart, tools=tools, palette=palette, sound=sound, spark=spark, info=info, door=door, pad=pad, moon=moon, power=power, play=play, lines=rows_, sun=sun, leaf=leaf, heart=heart, dice=dice, pulse=pulse, lock=lock, globe=globe, turn=turn)
 sheet = Image.new('L', (len(ICONS) * 80, 80), 40)
 for n, (name, f) in enumerate(ICONS.items()):
     p = Pen(); f(p); big = p.i.resize((72, 72), Image.LANCZOS); a = add(big); b = add(p.i.resize((40, 40), Image.LANCZOS))

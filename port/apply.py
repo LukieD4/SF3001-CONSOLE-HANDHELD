@@ -67,10 +67,29 @@ before('Makefile.common', 'ifeq ($(DINGUX), 1)\n', '''ifeq ($(HAVE_SF3000), 1)
           audio/drivers/sf3000_audio.o \\
           input/drivers/sf3000_input.o \\
           input/drivers_joypad/sf3000_joypad.o \\
-          record/drivers/sf3000_record.o
+          record/drivers/sf3000_record.o \\
+          achieve/achieve.o $(patsubst %,deps/rcheevos/src/%.o,rc_client rc_compat rc_util rapi/rc_api_common rapi/rc_api_info rapi/rc_api_runtime rapi/rc_api_user \\
+             $(addprefix rcheevos/,alloc condition condset consoleinfo format lboard memref operand richpresence runtime runtime_progress trigger value))
+   DEF_FLAGS += -DRC_DISABLE_LUA
+   INCLUDE_DIRS += -Ideps/rcheevos/include
 endif
 
 ''')
+
+# A game set aside while the console's menu is on screen
+after('retroarch.c', '   settings_t     *settings     = config_get_ptr();\n\n   video_driver_restore_cached(settings);\n', '#ifdef HAVE_SF3000\n   { extern int sf3000_ending; sf3000_ending = 1; }   /* the menu\'s background, not black */\n#endif\n')
+after('runloop.c', 'int runloop_iterate(void)\n{\n', '#ifdef HAVE_SF3000\n   extern void sf3000_park_check(void);\n#endif\n')
+before('runloop.c', '#ifdef HAVE_DISCORD\n   discord_state_t *discord_st            = discord_state_get_ptr();\n\n   if (discord_st->inited)\n   {\n      Discord_RunCallbacks();\n', '#ifdef HAVE_SF3000\n   sf3000_park_check();\n   current_time                           = cpu_features_get_time_usec();\n#endif\n')
+
+# Achievements from the card (files/achieve)
+L = 'runloop.c'
+def hook(code): return f'#ifdef HAVE_SF3000\n   {code}\n#endif\n'
+before(L, 'bool core_load_game(retro_ctx_load_content_info_t *load_info)\n{\n', '#ifdef HAVE_SF3000\n#include "achieve/achieve.h"\n#endif\n\n')
+before(L, '#ifdef HAVE_GAME_AI\n      /* load models */\n', hook('   if (load_info && load_info->info) achieve_game(load_info->info->path, runloop_st->current_core.retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM), runloop_st->current_core.retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM));'))
+after(L, '   current_core->retro_run();\n', hook('achieve_frame();'))
+after(L, '   runloop_st->current_core.retro_reset();\n', hook('achieve_reset();'))
+after(L, '   if (!info || !runloop_st->current_core.retro_unserialize(info->data_const, info->size))\n      return false;\n', hook('achieve_jumped();'))
+before(L, '      runloop_st->current_core.retro_unload_game();\n', hook('   { extern void achieve_close(void); achieve_close(); }'))
 
 # Video recorder
 R = 'record/record_driver.c'

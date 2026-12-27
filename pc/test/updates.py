@@ -5,7 +5,7 @@ sys.path.insert(0, str(Path(__file__).parent)); import drive; from drive import 
 sys.stdout.reconfigure(encoding='utf-8'); part = sys.argv[1]; P = Path(__file__).resolve().parents[2]; D = P / f'build/pc/try-up-{part}'; shutil.rmtree(D, ignore_errors=True); D.mkdir(parents=True); bad = 0; UPDATE, ALT = 29, 25
 FW = Path(os.environ.get('SF_FIRMWARE') or (P / 'firmware-path.txt').read_text().strip()); sha = lambda b: hashlib.sha256(b).hexdigest(); EXE = P / 'build/pc/SF3001_PC_APPLICATION.EXE'
 def ok(n, v, x=''): global bad; bad += not v; print('pass' if v else 'FAIL', n, x, flush=True)
-REL = D / 'release'; subprocess.run([sys.executable, str(P / 'release/package.py'), str(P / 'build/release'), str(EXE), str(REL), 'faster menu'], check=True, stdout=subprocess.DEVNULL); U = json.loads((REL / 'update.json').read_text()); PATH = '/LukieD4/SF3001-CONSOLE-HANDHELD/releases/latest/download/'
+BUILD = Path(os.environ.get('SF3001_BUILD', P / 'build/release')); REL = D / 'release'; subprocess.run([sys.executable, str(P / 'release/package.py'), str(BUILD), str(EXE), str(REL), 'faster menu'], check=True, stdout=subprocess.DEVNULL); U = json.loads((REL / 'update.json').read_text()); PATH = '/LukieD4/SF3001-CONSOLE-HANDHELD/releases/latest/download/'
 site = {f.name: f.read_bytes() for f in REL.iterdir()}; asked = []; cut = {}
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(s):
@@ -37,12 +37,13 @@ def offered(a, sec=6):
     try: return a.wait(lambda v: v['ask'] == 7 and v['newsStep'] == 2, sec)
     except TimeoutError: return None
 def done(a): time.sleep(.3); return a.wait(lambda v: not v['busy'] and v['toast'], 40)['toast']
+def left(n, w): x = [f['path'] for f in U['files'] if f['path'] not in w and n.pop(f['path'], None)]; print('stay, as the old version never had them:', *x)
 def new(k, t, w): return {**w, **{f['path']: f['sha256'] for f in U['files']}} == t
 def manifest(**c): u = json.loads(json.dumps(U)); u.update(c); site['update.json'] = json.dumps(u).encode(); return u
 if part == 'good':
     manifest(app='1.4'); k = card('card'); w = tree(k); a = app(k); v = offered(a); ok('offered at the start', v and v['title'] == '' and v['news'] == f"Update {U['build']} is ready", v and v['news']); a.shot('offer.png'); a.click(NO); time.sleep(2); ok('Later: nothing happens and it does not come back', a.state()['ask'] == 0 and tree(k) == w)
-    a.click(GO, 4); time.sleep(.9); a.shot('page.png'); a.click(UPDATE); a.click(YES); time.sleep(.12); a.shot('busy.png'); t = done(a); ok('installed', t == f"Console updated to build {U['build']}.", t); ok('every file is the new one, the rest as it was', new(k, tree(k), w)); ok('no leftovers', not [f for f in k.rglob('*.new')]); s = a.state(); a.click(UPDATE); v = a.state(); a.shot('uptodate.png'); ok('now up to date', v['news'] == 'Up to date' and v['build'] == U['build'], v['build'])
-    a.click(ALT); t = done(a); ok('Go back', 'version before' in t, t); n = tree(k); [n.pop('retroarch/menu/' + x) for x in ('Vera-licence.txt', 'ratings.txt')]; ok('exactly the old files again', n == w); a.close(); a = app(k); time.sleep(3); v = a.state(); ok('not offered again by itself after going back', v['ask'] == 0 and v['newsStep'] == 2); a.click(GO, 4); a.click(UPDATE); a.click(YES); t = done(a); ok('but still there to choose', t.startswith('Console updated') and new(k, tree(k), w), t); a.close()
+    a.click(GO, name='Card'); time.sleep(.9); a.shot('page.png'); a.click(UPDATE); a.click(YES); time.sleep(.12); a.shot('busy.png'); t = done(a); ok('installed', t == f"Console updated to build {U['build']}.", t); ok('every file is the new one, the rest as it was', new(k, tree(k), w)); ok('no leftovers', not [f for f in k.rglob('*.new')]); s = a.state(); a.click(UPDATE); v = a.state(); a.shot('uptodate.png'); ok('now up to date', v['news'] == 'Up to date' and v['build'] == U['build'], v['build'])
+    a.click(ALT); t = done(a); ok('Go back', 'version before' in t, t); n = tree(k); left(n, w); ok('exactly the old files again', n == w); a.close(); a = app(k); time.sleep(3); v = a.state(); ok('not offered again by itself after going back', v['ask'] == 0 and v['newsStep'] == 2); a.click(GO, name='Card'); a.click(UPDATE); a.click(YES); t = done(a); ok('but still there to choose', t.startswith('Console updated') and new(k, tree(k), w), t); a.close()
     k = card('stock', stock=True); a = app(k); offered(a); a.click(YES); done(a); ok('battery icon made from the factory file on the card', sha((k / 'rootfs/usr/bin/cubevol').read_bytes()) == U['files'][0]['sha256'] and sha((k / 'rootfs/usr/bin/cubevol.stock').read_bytes()) == U['files'][0]['original']); a.close()
     a = app(k); time.sleep(3); ok('nothing newer: silent', a.state()['ask'] == 0); a.close()
 if part == 'app':
@@ -64,7 +65,7 @@ if part == 'bad':
     def refuse(name, want, setup, undo):
         setup(); a = app(k); v = offered(a, 3)
         if v: a.click(YES); t = done(a); ok(name, want in t and tree(k) == w, t); a.close()
-        else: v = a.state(); a.click(GO, 4); a.click(UPDATE); v = a.wait(lambda v: v['newsStep'] == 2, 15); a.shot('error.png'); ok(name, want == 'silent' and v['news'] == 'Could not check for updates' and tree(k) == w, v['news']); a.close()
+        else: v = a.state(); a.click(GO, name='Card'); a.click(UPDATE); v = a.wait(lambda v: v['newsStep'] == 2, 15); a.shot('error.png'); ok(name, want == 'silent' and v['news'] == 'Could not check for updates' and tree(k) == w, v['news']); a.close()
         undo()
     good = dict(site); back = lambda: (site.clear(), site.update(good), cut.clear()); Z = 'SF3001-firmware.zip'
     refuse('a changed package', 'damaged', lambda: site.update({Z: good[Z][:-9] + b'x' + good[Z][-8:]}), back); refuse('a download that stops halfway', 'Not updated', lambda: cut.update({Z: 900000}), back); refuse('a missing package', 'no release', lambda: site.pop(Z), back)
@@ -77,9 +78,10 @@ if part == 'cut':
     a = app(k); offered(a); a.cmd('slow 25'); a.click(YES); t = time.time()
     while not list(k.rglob('*.new')) and time.time() - t < 30: time.sleep(.01)
     time.sleep(.1); a.p.kill(); a.p.wait(); n = {p: h for p, h in tree(k).items() if not p.endswith('.new')}; ok('killed while writing: the old version is whole', n == w, len(list(k.rglob('*.new'))))
-    O = P / 'build/release'; (k / 'retroarch/menu/media').write_bytes((O / 'media/media').read_bytes()); (k / 'retroarch/retroarch').write_bytes((O / 'retroarch').read_bytes())      # as if cut off in the middle of the swap
-    a = app(k); v = offered(a); ok('offered again', bool(v)); a.click(YES); t = done(a); ok('finishes the job', new(k, tree(k), w) and not list(k.rglob('*.new')), t); a.click(GO, 4); a.click(UPDATE); a.click(ALT); done(a); n = tree(k); [n.pop('retroarch/menu/' + x) for x in ('Vera-licence.txt', 'ratings.txt')]; ok('going back still gives the real old version', n == w); a.close()
+    O = BUILD; (k / 'retroarch/menu/media').write_bytes((O / 'media/media').read_bytes()); (k / 'retroarch/retroarch').write_bytes((O / 'retroarch').read_bytes())      # as if cut off in the middle of the swap
+    a = app(k); v = offered(a); ok('offered again', bool(v)); a.click(YES); t = done(a); ok('finishes the job', new(k, tree(k), w) and not list(k.rglob('*.new')), t); a.click(GO, name='Card'); a.click(UPDATE); a.click(ALT); done(a); n = tree(k); left(n, w); ok('going back still gives the real old version', n == w); a.close()
     letter = next(x for x in 'QPONMLK' if not os.path.exists(x + ':/')); k = card('drive'); w = tree(k); subprocess.run(['subst', letter + ':', str(k)], check=True)
     try: a = app(letter + ':\\'); offered(a); a.click(YES); t = done(a); ok('never on a drive that is not removable', 'not a removable' in t and tree(k) == w, t); a.close()
     finally: subprocess.run(['subst', letter + ':', '/d'])
+    k = card('stale'); w = tree(k); put(k / 'retroarch/previous/state.txt', b'open 5 6\nold retroarch/menu/front\n'); put(k / 'retroarch/previous/retroarch/menu/front', b'not from this card'); a = app(k); offered(a); a.click(YES); done(a); a.click(GO, name='Card'); a.click(UPDATE); a.click(ALT); done(a); ok('kept files of another build are not used', tree(k)['retroarch/menu/front'] == w['retroarch/menu/front']); a.close()
 print('failed:', bad)

@@ -1,6 +1,6 @@
 /* avi.c : plays the console's own recordings (Motion JPEG, and the older ones with plain 16-bit pictures). One thread reads ahead, the main one draws in step with the sound */
 typedef struct { uint32_t at, size; } piece_t;      /* top bit of size: sound */
-typedef struct { int fd, w, h, rate, pages, mjpg; double fps, shape; uint32_t movi, end; piece_t *p; int n, frames; } avi_t;
+typedef struct { int fd, w, h, rate, pages, mjpg, pack /* bytes in a block of compact sound */; double fps, shape; uint32_t movi, end; piece_t *p; int n, frames; } avi_t;
 static void avi_close(avi_t *a) { if (a->fd >= 0) close(a->fd); free(a->p); memset(a, 0, sizeof(*a)); a->fd = -1; }
 static void avi_piece(avi_t *a, int *room, uint32_t at, uint32_t size, int snd_) { if (a->n == *room) { void *q = realloc(a->p, (*room = *room ? *room * 2 : 8192) * sizeof(piece_t)); if (!q) return; a->p = q; } a->p[a->n].at = at; a->p[a->n++].size = size | (snd_ ? 0x80000000u : 0); if (!snd_) a->frames++; }
 static int avi_open(avi_t *a, const char *path)
@@ -10,7 +10,7 @@ static int avi_open(avi_t *a, const char *path)
    for (i = 12; i + 72 < (uint32_t)n; i += 2)
    {
       const uint8_t *p = h + i; if (!memcmp(p, "strh", 4) && !memcmp(p + 8, "vids", 4)) a->fps = le32(p + 28) ? (double)le32(p + 32) / le32(p + 28) : 0;
-      if (!memcmp(p, "strf", 4) && le32(p + 4) >= 40) { a->w = le32(p + 12); a->h = le32(p + 16); a->mjpg = !memcmp(p + 24, "MJPG", 4); if (!a->mjpg && (le32(p + 24) != 3 || p[22] != 16)) a->w = 0; } else if (!memcmp(p, "strf", 4)) a->rate = le32(p + 12);
+      if (!memcmp(p, "strf", 4) && le32(p + 4) >= 40) { a->w = le32(p + 12); a->h = le32(p + 16); a->mjpg = !memcmp(p + 24, "MJPG", 4); if (!a->mjpg && (le32(p + 24) != 3 || p[22] != 16)) a->w = 0; } else if (!memcmp(p, "strf", 4)) { a->rate = le32(p + 12); a->pack = p[8] == 17 && p[10] == 2 && (p[20] | p[21] << 8) == 1024 ? 1024 : 0; }
       if (!memcmp(p, "JUNK", 4) && !memcmp(p + 8, "SFbg", 4) && a->mjpg && le32(p + 12) <= 1024 && le32(p + 16) <= 1024) { a->w = le32(p + 12); a->h = le32(p + 16); }      /* the largest pictures in it */
       if (!memcmp(p, "vprp", 4)) { int y = p[28] | p[29] << 8, x = p[30] | p[31] << 8; if (x && y) a->shape = (double)x / y; }
       if (!memcmp(p, "movi", 4)) { a->movi = i; break; }
@@ -61,6 +61,17 @@ static int avi_still(const char *path, pic_t *p, double *length)
    }
    free(b); avi_close(&a); return ok;
 }
+/* compact sound (IMA ADPCM): a block of 1024 bytes is 1017 samples of both sides */
+static void avi_unpack(const uint8_t *b, int16_t (*o)[2])
+{
+   static const int16_t steps[89] = { 7,8,9,10,11,12,13,14,16,17,19,21,23,25,28,31,34,37,41,45,50,55,60,66,73,80,88,97,107,118,130,143,157,173,190,209,230,253,279,307,337,371,408,449,494,544,598,658,724,796,876,963,1060,1166,1282,1411,1552,1707,1878,2066,2272,2499,2749,3024,3327,3660,4026,4428,4871,5358,5894,6484,7132,7845,8630,9493,10442,11487,12635,13899,15289,16818,18500,20350,22385,24623,27086,29794,32767 };
+   static const int8_t turns[8] = { -1, -1, -1, -1, 2, 4, 6, 8 }; int c, i;
+   for (c = 0; c < 2; c++)
+   {
+      const uint8_t *p = b + 4 * c; int was = (int16_t)(p[0] | p[1] << 8), at = p[2] > 88 ? 88 : p[2]; o[0][c] = was; p += 8;
+      for (i = 0; i < 1016; i++) { int v = p[(i >> 3) * 8 + (i & 7) / 2] >> (i & 1) * 4 & 15, s = steps[at], by = s >> 3; if (v & 4) by += s; if (v & 2) by += s >> 1; if (v & 1) by += s >> 2; was += v & 8 ? -by : by; was = was > 32767 ? 32767 : was < -32768 ? -32768 : was; at += turns[v & 7]; at = at < 0 ? 0 : at > 88 ? 88 : at; o[i + 1][c] = was; }
+   }
+}
 #define AHEAD_FRAMES 24
 static struct { avi_t a; uint16_t *px[AHEAD_FRAMES]; int no[AHEAD_FRAMES]; volatile unsigned in, out; volatile int from, quit, ended; int room; conv_t *c; pthread_t t; } av;
 static void *avi_reader(void *x)
@@ -70,7 +81,8 @@ static void *avi_reader(void *x)
    for (; i < av.a.n && !av.quit; i++)
    {
       uint32_t s = av.a.p[i].size & 0x7fffffff, at = av.a.p[i].at;
-      if (av.a.p[i].size >> 31) while (s && !av.quit) { uint32_t n = s > sizeof(b) ? sizeof(b) : s; if (pread(av.a.fd, b, n, at) != (ssize_t)n) { av.quit = 2; break; } conv_put(av.c, (const int16_t (*)[2])b, n / 4); s -= n; at += n; }
+      if (av.a.p[i].size >> 31 && av.a.pack) for (; s >= 1024 && !av.quit; s -= 1024, at += 1024) { uint8_t z[1024]; if (pread(av.a.fd, z, 1024, at) != 1024) { av.quit = 2; break; } avi_unpack(z, b); conv_put(av.c, (const int16_t (*)[2])b, 1017); }
+      else if (av.a.p[i].size >> 31) while (s && !av.quit) { uint32_t n = s > sizeof(b) ? sizeof(b) : s; if (pread(av.a.fd, b, n, at) != (ssize_t)n) { av.quit = 2; break; } conv_put(av.c, (const int16_t (*)[2])b, n / 4); s -= n; at += n; }
       else
       {
          if (s >= pic && !(av.a.mjpg && av.in != av.out && k < av.from + (st_heard / 48000. - .1) * av.a.fps))      /* too late to be seen: not worth unpacking */
@@ -94,7 +106,7 @@ static void avi_halt(void) { st_hold = 1; av.quit = 1; st_quit = 1; pthread_join
 static int avi_play(const char *path)
 {
    int i, held = 0, code = 0, dw, dh, x0, x, y, shown = -1, last = -1, bars; uint32_t told, t0, wait0 = 0; double base_ = 0, now = 0; uint16_t xm[W], ym[H]; char b[300], c1[24], c2[24], l[64];
-   scene_put(); middle(FONT_MID, "Opening...", 226, .7f); screen_show();
+   wait_open(title_of(path, b, sizeof(b))); free(fade_old); fade_old = NULL;
    memset(&av, 0, sizeof(av)); av.a.fd = -1; av.c = malloc(sizeof(conv_t)); if (!av.c || !avi_open(&av.a, path)) { free(av.c); wait_say("This recording cannot be opened."); usleep(1500000); return 3; }
    av.room = av.a.w * av.a.h > 200000 ? 20 : AHEAD_FRAMES;
    for (i = 0; i < av.room; i++) if (!(av.px[i] = malloc(av.a.w * av.a.h * 2))) { wait_say("Not enough memory."); code = 1; }
@@ -120,7 +132,7 @@ static int avi_play(const char *path)
          const uint16_t *s = av.px[av.out % av.room]; shown = av.no[av.out % av.room]; wait0 = (uint32_t)now; last = bars;
          if (dw < W) { memset(fb.px, 0, (size_t)x0 * H * 2); memset(fb.px + (size_t)(x0 + dw) * H, 0, (size_t)(W - x0 - dw) * H * 2); }
          for (x = 0; x < dw; x++) { uint16_t *d = fb.px + (x0 + x) * H + H - 1 - (H - dh) / 2; const uint16_t *f = s + xm[x]; if (dh < H) memset(fb.px + (x0 + x) * H, 0, H * 2); if (x && xm[x] == xm[x - 1]) { memcpy(fb.px + (x0 + x) * H, fb.px + (x0 + x - 1) * H, H * 2); continue; } for (y = 0; y < dh; y++) d[-y] = f[ym[y] * av.a.w]; }
-         if (bars) { fill(0, H - 74, W, 74, 0, .66f, 0); text(FONT_SMALL, title_of(path, b, sizeof(b)), 24, H - 66, .95f, 560); snprintf(l, sizeof(l), "%s / %s", clocked(now, c1), clocked(len, c2)); text(FONT_SMALL, l, W - 24 - width(FONT_SMALL, l), H - 66, .95f, 0); bar(24, H - 40, W - 48, now / len); text(FONT_SMALL, held ? "Paused      A  Play      Left / Right  10 s      L1 / R1  1 min      B  Back" : "A  Pause      Left / Right  10 s      L1 / R1  1 min      B  Back", 24, H - 24, .6f, 0); }
+         if (bars) { fill(0, H - 74, W, 74, 0, .66f, 0); text_raw++; text(FONT_SMALL, title_of(path, b, sizeof(b)), 24, H - 66, .95f, 560); text_raw--; snprintf(l, sizeof(l), "%s / %s", clocked(now, c1), clocked(len, c2)); text(FONT_SMALL, l, W - 24 - width(FONT_SMALL, l), H - 66, .95f, 0); bar(24, H - 40, W - 48, now / len); text(FONT_SMALL, held ? "Paused      A  Play      Left / Right  10 s      L1 / R1  1 min      B  Back" : "A  Pause      Left / Right  10 s      L1 / R1  1 min      B  Back", 24, H - 24, .6f, 0); }
          screen_show();
       }
       else usleep(4000);

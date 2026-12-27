@@ -91,7 +91,7 @@ static void pick(void) {   /* FAKE_SCRIPTS = one script per program that opens t
 }
 static void tell_var(void) { int f = r_open("/tmp/fb.var", O_CREAT | O_WRONLY, 0666); if (pwrite(f, &var, sizeof(var), 0)) {} close(f); }      /* for a second program that looks at the screen */
 static int fake_open(const char *p, int fl, int mode) {
-   if (!strcmp(p, "/dev/fb0")) { pick(); fb = r_open("/tmp/fb.raw", O_RDWR | O_CREAT, 0666); if (ftruncate(fb, FBSIZE)) {} return fb; }
+   if (!strcmp(p, "/dev/fb0")) { pick(); { int f = r_open("/tmp/fb.var", O_RDONLY); struct fb_var_screeninfo v; if (f >= 0) { if (read(f, &v, sizeof(v)) == sizeof(v) && v.xres) var = v; close(f); } }      /* as the program before left it */ fb = r_open("/tmp/fb.raw", O_RDWR | O_CREAT, 0666); if (ftruncate(fb, FBSIZE)) {} return fb; }
    if (!getenv("FAKE_CHIP") && !strcmp(p, "/dev/auddec")) dev.wr = dev.rd = dev.want = dev.full = 0;
    if (!getenv("FAKE_CHIP") && !strcmp(p, "/dev/auddec")) return aud = r_open("/tmp/auddec.raw", O_RDWR | O_CREAT | O_TRUNC, 0666);
    if (!getenv("FAKE_CHIP") && !strcmp(p, "/dev/sndC0i2so")) return snd = r_open("/dev/null", O_RDWR);

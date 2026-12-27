@@ -5,7 +5,7 @@ extern input_device_driver_t sf3000_joypad;
 #define SF3000_CLOCK
 static unsigned tick = 5000; static unsigned sf3000_clock(void) { return tick; }
 #include "input/drivers_joypad/sf3000_joypad.c"
-uint64_t lifecycle_state; bool input_autoconfigure_connect(const char *a, const char *b, const char *c, const char *d, unsigned e, unsigned f, unsigned g) { return true; } void RARCH_LOG(const char *f, ...) {} void RARCH_WARN(const char *f, ...) {}
+uint64_t lifecycle_state; bool input_autoconfigure_connect(const char *a, const char *b, const char *c, const char *d, unsigned e, unsigned f, unsigned g) { return true; } void RARCH_LOG(const char *f, ...) {} void RARCH_WARN(const char *f, ...) {} static bool other_way; bool sf3000_turned(void) { return other_way; }
 int main(void)
 {
    static uint32_t w; unsigned s = 1u << RETRO_DEVICE_ID_JOYPAD_START, r = 1u << RETRO_DEVICE_ID_JOYPAD_R2; int i, bad = 0; pad_word = &w;
@@ -32,6 +32,16 @@ int main(void)
          }
          bad += !!strcmp(got, v[i].want) + !!had; printf("%-28s %-4s %s\n", v[i].what, got, strcmp(got, v[i].want) || had ? "WRONG" : "ok");
       }
+   }
+   {      /* back from the console's menu: Start is still held from "Resume: press START" */
+      static const struct { uint32_t in; int start; const char *what; } g[] = { { 8, 0, "back, Start still held" }, { 0x2008, 0, "A as well, Start still held" }, { 0, 0, "all let go" }, { 8, 1, "Start again: for the game" }, { 0, 0, "nothing" } };
+      pad_hush_all = true; pad_both_since = 0; pad_hush_both = false;
+      for (i = 0; i < (int)(sizeof(g) / sizeof(*g)); i++) { w = g[i].in; tick += 16; sf3000_joypad_poll(); { int got = (pad_state & s) != 0, any = pad_state != 0, ok = got == g[i].start && any == got; printf("%s %s\n", ok ? "ok  " : "BAD ", g[i].what); bad += !ok; } }
+   }
+   {  /* the console the other way up: only the D-pad turns */
+      static const struct { uint32_t in, out; const char *what; } d[] = { { 0x10, 0x40, "up is down" }, { 0x40, 0x10, "down is up" }, { 0x80, 0x20, "left is right" }, { 0x20, 0x80, "right is left" }, { 0x30, 0xc0, "a corner" }, { 0x2000, 0x2000, "A stays" }, { 0x8, 0x8, "Start stays" }, { 0x400, 0x400, "L stays" } };
+      other_way = true; sf3000_joypad_init(NULL); w = 0; for (i = 0; i < 3; i++) { tick += 500; sf3000_joypad_poll(); }
+      for (i = 0; i < 8; i++) { unsigned want = 0; int k, ok; for (k = 0; k < 16; k++) if (d[i].out >> k & 1) want |= 1u << sf3000_bit_to_retro[k]; w = d[i].in; tick += 20; sf3000_joypad_poll(); ok = pad_state == want; bad += !ok; printf("turned: %-16s %s\n", d[i].what, ok ? "ok" : "WRONG"); w = 0; tick += 20; sf3000_joypad_poll(); }
    }
    return bad;
 }

@@ -8,7 +8,7 @@ def ok(n, v, x=''):
 subprocess.run([sys.executable, str(Path(__file__).with_name('fake.py')), str(D)], check=True); K, U = D / 'card', D / 'pc'
 def sums(): return {str(f.relative_to(K)): hashlib.md5(f.read_bytes()).hexdigest() for f in K.rglob('*') if f.is_file() and f.name != 'clock.txt'}      # the clock is meant to change
 # the same folders and types as the console
-c = (R / 'port/front/lists.h').read_text(); m = (R / 'pc/src/files.cpp').read_text('utf-8'); con = [(re.findall(r'(?:CARD|HOME) "([^"]+)"', r), x.split()) for r, x in re.findall(r'\{ "\w+",\s+"\w+",\s+\{([^}]*)\}, "([^"]*)" \}', c)]; mine = [([d.replace('retroarch\\\\', '') for d in re.findall(r'L"([^"]+)"', r)], x.split()) for r, x in re.findall(r'\{ L"\w+",\s+\{([^}]*)\}, L"([^"]*)", \w+ \}', m)]; ok('same folders and file types as the console', con == mine and len(mine) == 6, (con, mine))
+c = (R / 'port/front/lists.h').read_text(); m = (R / 'pc/src/files.cpp').read_text('utf-8'); con = [(re.findall(r'(?:CARD|HOME) "([^"]+)"', r), x.split()) for r, x in re.findall(r'\{ "\w+",\s+"\w+",\s+\{([^}]*)\}, "([^"]*)" \}', c)]; mine = [([d.replace('retroarch\\\\', '') for d in re.findall(r'L"([^"]+)"', r)], x.split()) for r, x in re.findall(r'\{ L"\w+",\s+\{([^}]*)\}, L"([^"]*)", \w+ \}', m)]; ok('same folders and file types as the console', con == mine[:6] and len(con) == 6, (con, mine))
 a = App(K, D / 'out'); before = sums(); v = a.wait(lambda v: len(v['names']) == 17); ok('album lists pictures and recordings, newest first', v['names'][:2] == ['Moon Garden-261224', 'Harbour Racer 2026-12-12 18.00.02']); a.wait(lambda v: v['pics'] >= 10); time.sleep(.7); a.shot('album.png')
 a.click(ONLY, 1); ok('photos only', len(a.state()['names']) == 7); a.click(ITEM, 0); a.click(ITEM, 2, shift=True); ok('shift chooses a run', len(a.state()['chosen']) == 3); a.click(ITEM, 1, ctrl=True); ok('ctrl takes one out', len(a.state()['chosen']) == 2)
 a.click(ITEM, 3, right=True); a.shot('menu.png'); ok('right-click menu', [z[2] for z in a.state()['zones'] if z[0] == M_ITEM] == ['Open', 'Save a copy on this PC...', 'Rename', 'Show in its folder', 'Delete']); a.click(M_ITEM, name='Rename'); ok('rename window', a.state()['ask'] == 2)
@@ -27,7 +27,7 @@ try: a.click(STOP); a.calm(); ok('stop leaves nothing behind', 'Stopped' in a.st
 except KeyError: ok('stop (copy was too quick to stop)', False)
 a.cmd('slow 0')
 # the other pages
-for i, n in enumerate(('music', 'movies', 'books', 'card'), 1): a.click(GO, i); time.sleep(1.6); a.shot(n + '.png')
+for i, n in enumerate(('music', 'movies', 'books', 'games', 'bios', 'card'), 1): a.click(GO, i); time.sleep(1.6); a.shot(n + '.png')
 a.cmd(f'backupto {D / "docs"}'); a.click(BACKUP); a.calm(); b = [str(f.relative_to(D / 'docs')).split('\\', 2)[2] for f in (D / 'docs').rglob('*') if f.is_file()]; ok('backup holds saves and settings, no games', sorted(b) == sorted(['config\\a\\b.opt', 'menu\\clock.txt', 'menu\\recent.txt', 'menu\\settings.txt', 'retroarch.cfg', 'saves\\Game.srm', 'states\\PCSX\\Game.state1']), b)
 a.click(EJECT); ok('will not eject what is not a card', 'not a removable' in a.state()['toast'])
 a.key(37, ctrl=True); a.key(9); a.key(9); ok('keys go round the sections', a.state()['section'] == 0, a.state()['section']); a.key(39, 39, 40); ok('arrows move', len(a.state()['chosen']) == 1)

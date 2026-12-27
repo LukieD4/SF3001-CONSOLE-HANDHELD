@@ -69,7 +69,8 @@ struct Kept { string state; int from = 0, to = 0; vector<std::pair<bool, wstring
 static wstring keptDir(const wstring &root) { return root + L"retroarch\\previous\\"; }
 static Kept readKept(const wstring &root) { Kept k; std::ifstream f(fs::path(keptDir(root) + L"state.txt")); string w, p; if (!(f >> k.state >> k.from >> k.to)) return {}; while (f >> w && std::getline(f >> std::ws, p)) { wstring n(winrt::to_hstring(p)); if (allowed(n)) k.files.push_back({ w == "old", n }); } return k; }
 static void writeKept(const wstring &root, const Kept &k) { string s = k.state + " " + std::to_string(k.from) + " " + std::to_string(k.to) + "\n"; for (auto &f : k.files) s += (f.first ? "old " : "new ") + winrt::to_string(f.second) + "\n"; wstring n = keptDir(root) + L"state.new"; writeFile(n, { s.begin(), s.end() }); if (!MoveFileExW(n.c_str(), (keptDir(root) + L"state.txt").c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) throw Fail{ errorText(GetLastError()) }; }
-int previousBuild(const wstring &root) { auto k = readKept(root); return k.state == "done" ? k.from : -1; }
+static bool canGoBack(const wstring &root, const Kept &k) { return k.state == "done" && cardBuild(root) == k.to; }      // another build was put there some other way: the kept files would not fit beside it
+int previousBuild(const wstring &root) { auto k = readKept(root); return canGoBack(root, k) ? k.from : -1; }
 int skippedBuild(const wstring &root) { auto k = readKept(root); return k.state == "back" ? k.to : 0; }
 static void rightCard(const wstring &root, DWORD serial) { wstring why = cardIsOurs(root, serial); if (!why.empty()) throw Fail{ why }; }
 struct Write { wstring path; vector<BYTE> data; string sha; };
@@ -107,7 +108,7 @@ void updateCard(const wstring &root, DWORD serial, const Update &u)
             if (f.patch.empty()) d = readAll(onDisk(in, f.path)); else { wstring o = sumFile(p) == f.original ? p : p + L".stock"; if (f.patch.find_first_of(L"/\\:") != f.patch.npos || sumFile(o) != f.original) throw Fail{ L"the factory's " + fs::path(p).filename().wstring() + L" is not on this card" }; d = patched(readAll(o), readAll(in + f.patch)); if (!isFile(p + L".stock")) w.push_back({ f.path + L".stock", readAll(o), f.original }); }
             if (d.size() != f.size || sumOf(d) != f.sha) throw Fail{ L"the update is damaged" }; room += 2 * d.size(); w.push_back({ f.path, std::move(d), f.sha }); }
         if (w.empty()) return wstring(L"The console is up to date."); if (!freeEnough(root, room, why)) throw Fail{ why };
-        Kept k = readKept(root); bool again = k.state == "open";      // cut off last time: what was kept then is the real old version
+        Kept k = readKept(root); bool again = k.state == "open" && (had == k.from || had == k.to);      // cut off last time: what was kept then is the real old version, unless the card was changed since
         if (!again) { fs::remove_all(keptDir(root), e); k = { "open", had, u.build, {} }; } k.to = u.build;
         for (size_t i = 0; i < w.size(); i++) { step(L"Keeping the old version", .6, .75, (double)i / w.size()); auto &p = w[i].path; if (std::any_of(k.files.begin(), k.files.end(), [&](auto &x) { return x.second == p; })) continue; bool there = isFile(onDisk(root, p)); if (there) { wstring to = onDisk(keptDir(root), p); auto d = readAll(onDisk(root, p)); writeFile(to, d); if (sumFile(to, true) != sumOf(d)) throw Fail{ L"the card did not keep what was written to it" }; } k.files.push_back({ there, p }); if (progress.cancel) throw Fail{ L"stopped" }; }
         writeKept(root, k); place(root, serial, w, [](double d) { step(L"Updating the console", .75, 1, d); }); k.state = "done"; writeKept(root, k); return L"Console updated to build " + std::to_wstring(u.build) + L".";
@@ -115,8 +116,37 @@ void updateCard(const wstring &root, DWORD serial, const Update &u)
 }
 void goBack(const wstring &root, DWORD serial)
 {
-    job([=] { rightCard(root, serial); Kept k = readKept(root); if (k.state != "done") throw Fail{ L"there is no older version on the card" }; vector<Write> w; for (auto &f : k.files) if (f.first) { auto d = readAll(onDisk(keptDir(root), f.second)); if (d.empty()) throw Fail{ L"the older version is not complete" }; string s = sumOf(d); if (sumFile(onDisk(root, f.second)) != s) w.push_back({ f.second, std::move(d), s }); }
+    job([=] { rightCard(root, serial); Kept k = readKept(root); if (!canGoBack(root, k)) throw Fail{ L"there is no older version on the card" }; vector<Write> w; for (auto &f : k.files) if (f.first) { auto d = readAll(onDisk(keptDir(root), f.second)); if (d.empty()) throw Fail{ L"the older version is not complete" }; string s = sumOf(d); if (sumFile(onDisk(root, f.second)) != s) w.push_back({ f.second, std::move(d), s }); }
         place(root, serial, w, [](double d) { step(L"Going back", 0, 1, d); }); k.state = "back"; writeKept(root, k); return k.from ? L"Back to build " + std::to_wstring(k.from) + L"." : wstring(L"The version before is back."); }, L"Not changed: ");
+}
+// ---- what nothing on the card uses any more: the same list as release/leftovers.json, test/clean.py compares them. Our own early test files are not here: only the first card ever had them
+static const wchar_t *const MENU150 = L"cubegm/rkgame"; static const char *const MENU150SUM = "4d153888a91024b20e93ae2c00afff386bfc90cf12595f1a1a8fa88b5162ba91";      // the older v1.44 looks for games in 000 to 013
+static const struct { const wchar_t *path; const char *sha; } factoryFiles[] = {
+    { L"chkdsk.exe", "b825e4bb74036156a48f03eff9244091e1fc1cfd4e183062e267a6c091b7e263" },
+    { L"Chkdsk.bat", "a9f25897f089afdbac4b41ad608bb45771f096a3d93527b79550aa42f2d9dcd1" },
+    { L"bios/bisrv.asd", "f8ff655636b00e8dde152366356a8861879a43fe3686a36f0093e281716cfaad" } };
+static const int FACTORY_FOLDERS = 14;      // 000 to 013
+static wstring folderName(int i) { wchar_t t[8]; swprintf(t, 8, L"%03d", i); return t; }
+static bool isEmptyFolder(const wstring &p)
+{
+    DWORD a = GetFileAttributesW(p.c_str()); if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY) || a & FILE_ATTRIBUTE_REPARSE_POINT) return false; WIN32_FIND_DATAW d; HANDLE h = FindFirstFileW((p + L"\\*").c_str(), &d); bool any = false; if (h == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND;
+    do any = wcscmp(d.cFileName, L".") && wcscmp(d.cFileName, L".."); while (!any && FindNextFileW(h, &d)); DWORD e = GetLastError(); FindClose(h); return !any && e == ERROR_NO_MORE_FILES;
+}
+bool clutterMaybe(const wstring &root) { if (!isFile(onDisk(root, MENU150))) return false; for (auto &f : factoryFiles) if (isFile(onDisk(root, f.path))) return true; for (int i = 0; i < FACTORY_FOLDERS; i++) if (isEmptyFolder(root + folderName(i))) return true; return false; }
+static bool theFactorys(const wstring &root, const wstring &path) { for (auto &f : factoryFiles) if (path == f.path) return sumFile(onDisk(root, path)) == f.sha; return false; }
+Clutter findClutter(const wstring &root)
+{
+    Clutter c; try { if (sumFile(onDisk(root, MENU150)) != MENU150SUM) return c; for (auto &f : factoryFiles) { wstring p = onDisk(root, f.path); WIN32_FILE_ATTRIBUTE_DATA d; if (isFile(p) && GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &d) && theFactorys(root, f.path)) c.files.push_back({ f.path, (ull)d.nFileSizeHigh << 32 | d.nFileSizeLow }); } } catch (Fail &) { return {}; }
+    for (int i = 0; i < FACTORY_FOLDERS; i++) if (isEmptyFolder(root + folderName(i))) c.folders.push_back(folderName(i)); return c;
+}
+void cleanCard(const wstring &root, DWORD serial, const Clutter &c)
+{
+    job([=] {
+        step(L"Cleaning up", 0, 1, 0); rightCard(root, serial); if (sumFile(onDisk(root, MENU150)) != MENU150SUM) throw Fail{ L"this console has another factory firmware" }; ull freed = 0; size_t at = 0, left = 0;
+        for (auto &f : c.files) { wstring p = onDisk(root, f.first); if (theFactorys(root, f.first)) { DWORD a = GetFileAttributesW(p.c_str()); if (a & FILE_ATTRIBUTE_READONLY) SetFileAttributesW(p.c_str(), a & ~FILE_ATTRIBUTE_READONLY); if (!DeleteFileW(p.c_str())) throw Fail{ errorText(GetLastError()) }; freed += f.second; if (f.first == L"bios/bisrv.asd") RemoveDirectoryW((root + L"bios").c_str()); } else left++; step(L"Cleaning up", 0, 1, (double)++at / (c.files.size() + 1)); }
+        for (auto &n : c.folders) if (!isEmptyFolder(root + n) || !RemoveDirectoryW((root + n).c_str())) left++;      // RemoveDirectory itself refuses a folder that holds anything
+        return (freed ? L"Cleaned up. " + sizeText(freed) + L" more free." : wstring(L"Cleaned up.")) + (left ? L" Some things were left." : L"");
+    }, L"Not cleaned up: ");
 }
 wstring replaceApp(const wstring &target)      // run by the new program, from the PC
 {

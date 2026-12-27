@@ -5,7 +5,7 @@ static int avi_play(const char *path);
 static const char *short_date(long s, char *b)
 {
    static const char mon[][4] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" }; time_t t = s; struct tm m; *b = 0; if (s < SET_TIME) return b;
-   gmtime_r(&t, &m); sprintf(b, "%d %s %d, %d:%02d", m.tm_mday, mon[m.tm_mon], m.tm_year + 1900, m.tm_hour, m.tm_min); return b;
+   gmtime_r(&t, &m); sprintf(b, T("%d %s %d, %d:%02d"), m.tm_mday, T(mon[m.tm_mon]), m.tm_year + 1900, m.tm_hour, m.tm_min); return b;
 }
 static const char *caption(int i, char *b, size_t n)      /* "Silent Hill (Europe) 2026-12-26 20.31.05": only the name, the time is shown apart */
 {
@@ -30,7 +30,7 @@ static int ask(const char *what, const char *name)      /* a yes or no window ov
    memcpy(was, shown, W * H * 2); play(SND_OPEN);
    while (!stop && yes < 0)
    {
-      uint32_t k = upkeep(keys(0), 0); memcpy(fb.px, was, W * H * 2); fill(152, 150, 550, 172, 26, .9f, INK(10, 11, 16)); middle(FONT_MID, what, 176, 1); text(FONT_SMALL, name, 152 + (550 - (width(FONT_SMALL, name) > 490 ? 490 : width(FONT_SMALL, name))) / 2, 216, .7f, 490); middle(FONT_SMALL, "A  Delete      B  Keep", 278, .75f);
+      uint32_t k = upkeep(keys(0), 0); memcpy(fb.px, was, W * H * 2); fill(152, 150, 550, 172, 26, .9f, INK(10, 11, 16)); middle(FONT_MID, what, 176, 1); text_raw++; text(FONT_SMALL, name, 152 + (550 - (width(FONT_SMALL, name) > 490 ? 490 : width(FONT_SMALL, name))) / 2, 216, .7f, 490); text_raw--; middle(FONT_SMALL, "A  Delete      B  Keep", 278, .75f);
       screen_show(); if (k & BTN_A) yes = 1; if (k & BTN_B) yes = 0; usleep(20000);
    }
    free(was); return yes > 0;
@@ -84,7 +84,7 @@ static int viewer(int i, int own)
          if (!job.what && !zoom) { if (next && full_find(next) < 0) job_give(J_FULL, &list.f[other], next, 0, photos); else { other = i - dir; if (!show && FULLS > 2 && other >= 0 && other < list.n && full_find(next = key_of(&list.f[other])) < 0) job_give(J_FULL, &list.f[other], next, 0, photos); } }
       }
       if (f != had) { had = f; dirty = 1; turned = t; }
-      if (f >= 0 && !full[f].ok) { scene_put(); middle(FONT_MID, "This picture cannot be opened.", 220, .8f); middle(FONT_SMALL, title_of(list.f[i].path, b, sizeof(b)), 256, .6f); help("L1 / R1  Next      B  Back"); screen_show(); usleep(60000); continue; }
+      if (f >= 0 && !full[f].ok) { scene_put(); middle(FONT_MID, "This picture cannot be opened.", 220, .8f); text_raw++; middle(FONT_SMALL, title_of(list.f[i].path, b, sizeof(b)), 256, .6f); text_raw--; help("L1 / R1  Next      B  Back"); screen_show(); usleep(60000); continue; }
       s = f < 0 ? small_get(key) : NULL; w = f >= 0 ? full[f].big.w : s && !s->bad && s->w ? s->w : W; h = f >= 0 ? full[f].big.h : s && !s->bad && s->h ? s->h : H; if (f < 0) zoom = 0;
       { pic_t q = { w, h, NULL }; pic_fit(&q, W, H, &fw, &fh); } tz = zoom == 0 ? 1 : zoom == 1 ? 2 : zoom == 2 ? 3.5f : 6;
       if (zoom) { uint32_t q = key_held; float sp = 26 / tz; if (!dimmed) { tx += (q & RIGHT ? sp : 0) - (q & LEFT ? sp : 0); ty += (q & DOWN ? sp : 0) - (q & UP ? sp : 0); } } else tx = ty = 0;
@@ -110,7 +110,7 @@ static int viewer(int i, int own)
             }
             if (t - asked > 300) { int j; for (j = 0; j < 3; j++) fill(W / 2 - 25 + j * 20, bars ? H - 72 : H - 30, 10, 10, 5, .35f + .6f * ((t / 220) % 3 == (uint32_t)j), WHITE_INK); }
          }
-         if (bars) { fill(0, H - 44, W, 44, 0, .62f, 0); short_date(list.f[i].when, d); caption(i, b, sizeof(b)); snprintf(c, sizeof(c), "%d / %d   %s", i + 1, list.n, b); text(FONT_SMALL, c, 20, H - 31, .95f, 330); help(own ? "A  Zoom      Y  Slide show      X  Delete      B  Back" : "A  Zoom      L1 / R1  Next      Y  Slide show      B  Back"); }
+         if (bars) { fill(0, H - 44, W, 44, 0, .62f, 0); short_date(list.f[i].when, d); caption(i, b, sizeof(b)); snprintf(c, sizeof(c), "%d / %d   %s", i + 1, list.n, b); text_raw++; text(FONT_SMALL, c, 20, H - 31, .95f, 330); text_raw--; help(own ? "A  Zoom      Y  Slide show      X  Delete      B  Back" : "A  Zoom      L1 / R1  Next      Y  Slide show      B  Back"); }
          screen_show(); dirty = bars; if (f < 0) usleep(40000);
       }
       else usleep(16000);
@@ -139,14 +139,14 @@ static int album(const char *kind)
    {
       uint32_t press = upkeep(keys(UP | DOWN | LEFT | RIGHT | L1 | R1), 1), t = now_ms(); int was, row, first, last; float to;
       if (new_shots()) { sel = list_again(sel); dirty = 1; }
-      { static int shut_was; int shut = lock_shut(); if (shut != shut_was) { shut_was = shut; dirty = 1; } }      /* the time is up: the padlocks come back */
+      { static int shut_was; int shut = lock_shut(); if (shut != shut_was) { shut_was = shut; dirty = 1; } }      /* the padlocks come or go */
       was = sel; if (press) moved = t;
       if (press & BTN_B) { play(SND_BACK); break; }
       if (press & LEFT) sel--; if (press & RIGHT) sel++; if (press & UP && sel >= ACROSS) sel -= ACROSS; if (press & DOWN) sel = sel + ACROSS < list.n ? sel + ACROSS : sel / ACROSS < (list.n - 1) / ACROSS ? list.n - 1 : sel; if (press & L1) sel -= ACROSS * DOWN_; if (press & R1) sel += ACROSS * DOWN_;
       if (sel >= list.n) sel = list.n - 1; if (sel < 0) sel = 0;      /* also when there is nothing left */
       if (sel != was) { play(SND_MOVE); dirty = 1; }
-      if (press & (BTN_A | BTN_X) && list.n && lock_keeps(list.f[sel].path)) { if (!lock_ask(5200, lock_veils(list.f[sel].path) ? VEILED : caption(sel, b, sizeof(b)), list.f[sel].path)) press = 0; key_held = 0xffff; idle_at = moved = now_ms(); dirty = 2; }
-      if (press & BTN_A && list.n) { play(SND_OPEN); if (recs) { pic_stop = 1; avi_play(list.f[sel].path); } else sel = viewer(sel, own); key_held = 0xffff; dirty = 2; moved = now_ms(); }
+      if (press & (BTN_A | BTN_X) && list.n && lock_keeps(list.f[sel].path)) { lock_ask(wave_at, lock_veils(list.f[sel].path) ? T(VEILED) : caption(sel, b, sizeof(b)), list.f[sel].path); press = 0;      /* it only unblocks */ screen_fade(); key_held = 0xffff; idle_at = moved = now_ms(); dirty = 2; }
+      if (press & BTN_A && list.n) { play(SND_OPEN); screen_fade(); if (recs) { pic_stop = 1; avi_play(list.f[sel].path); } else sel = viewer(sel, own); screen_fade(); key_held = 0xffff; dirty = 2; moved = now_ms(); }
       if (press & BTN_X && own && list.n) { remove_file(sel); dirty = 2; }
       if (sel >= list.n) sel = list.n - 1; if (sel < 0) sel = 0;
       row = sel / ACROSS; to = row < (int)top ? row : row > top + DOWN_ - 1 ? row - DOWN_ + 1 : top; if (to != roundf(to) && row >= top && row <= top + DOWN_ - 1) to = roundf(top);
@@ -168,7 +168,7 @@ static int album(const char *kind)
          if (s && !s->bad) small_draw(s->px, x, y, i == sel ? 1 : .86f * in); else stamp((s ? ICON_INFO : recs ? ICON_CAMERA : ICON_PHOTO) + 1, x + TW / 2 - 20, y + TH / 2 - 20, .3f);
          if (recs && s && !s->bad) { clocked(s->len, d); fill(x + TW - width(FONT_SMALL, d) - 18, y + TH - 26, width(FONT_SMALL, d) + 12, 20, 6, .7f, 0); text(FONT_SMALL, d, x + TW - width(FONT_SMALL, d) - 12, y + TH - 25, 1, 0); }
       }
-      if (list.n) { char e[380]; caption(sel, b, sizeof(b)); short_date(list.f[sel].when, d); if (lock_veils(list.f[sel].path)) snprintf(b, sizeof(b), VEILED), *d = 0; snprintf(e, sizeof(e), "%s%s%s", b, *d ? "    " : "", d); shade = .6f; text(FONT_SMALL, e, 24, H - 32, .95f, 480); shade = 0; }
+      if (list.n) { char e[380]; caption(sel, b, sizeof(b)); short_date(list.f[sel].when, d); if (lock_veils(list.f[sel].path)) snprintf(b, sizeof(b), "%s", T(VEILED)), *d = 0; snprintf(e, sizeof(e), "%s%s%s", b, *d ? "    " : "", d); shade = .6f; text_raw++; text(FONT_SMALL, e, 24, H - 32, .95f, 480); text_raw--; shade = 0; }
       help(!list.n ? "B  Back" : own ? "A  Open      X  Delete      B  Back" : "A  Open      B  Back"); screen_show(); dirty = dirty == 2 ? 1 : 0;
    }
    job_end(); return 0;

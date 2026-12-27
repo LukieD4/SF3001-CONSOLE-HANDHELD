@@ -1,6 +1,6 @@
 /* guard.h : the Parental controls page of the menu: who the console is for, and which games are allowed all the same. Behind the passcode. Our own code. */
 static const char *const age_title[] = { "Unlocked", "Child", "Teen", "Adult" };
-static const char *const age_say[] = { "Everything opens without a passcode", "Safe games. Without a rating: hidden until you allow it", "Up to questionable. The passcode opens one thing", "Explicit asks the passcode. Then open for 60 seconds" };
+static const char *const age_say[] = { "Everything opens without a passcode", "Safe games. Without a rating: hidden until you allow it", "Up to questionable. The passcode opens one thing", "Explicit asks the passcode. Then open until you press Select" };
 typedef struct { const every_t *e; int level, on; } shelf_t; static shelf_t *shelf; static int nshelf;      /* what the chosen age does not get by itself */
 static int by_shelf(const void *a, const void *b)      /* without a rating first: those need a parent */
 {
@@ -53,19 +53,19 @@ static int guard(uint32_t ms)      /* 1: something changed */
          {
             int on = i == who, s = i == row ? all : all * 13 / 20; y = 122 + i * 56; if (i == row) fill_ink(92, y - 4, 670, 52, 14, all / 8, WHITE_INK);
             if (i < 4) { pin_shape(124, y + 22, 22, 22, 11, s, WHITE_INK); pin_shape(124, y + 22, 18, 18, 9, all, INK(24, 26, 34)); if (on) pin_shape(124, y + 22, 12, 12, 6, s, WHITE_INK); text_ink(FONT_MID, age_title[i], 156, y, s, 0, 0); text_ink(FONT_SMALL, age_say[i], 156, y + 25, s * 3 / 4, 0, 590); }
-            else { int n = shelf_on(); snprintf(b, sizeof(b), "%d allowed, %d not", n, nshelf - n); text_ink(FONT_MID, "Choose allowed games", 156, y, s, 0, 0); text_ink(FONT_SMALL, b, 156, y + 25, s * 3 / 4, 0, 590); }
+            else { int n = shelf_on(); snprintf(b, sizeof(b), T("%d allowed, %d not"), n, nshelf - n); text_ink(FONT_MID, "Choose allowed games", 156, y, s, 0, 0); text_ink(FONT_SMALL, b, 156, y + 25, s * 3 / 4, 0, 590); }
          }
          middle_ink(FONT_SMALL, "A  Choose        B  Done", H - 32, all * 3 / 5, 0);
       }
       else
       {
-         snprintf(b, sizeof(b), "Allowed for %s", who == AGE_CHILD ? "a child" : who == AGE_TEEN ? "a teen" : "adults, without the passcode"); text_ink(FONT_MID, b, 104, 74, all, 0, 0); snprintf(b, sizeof(b), "%d of %d", at + 1, nshelf); text_ink(FONT_SMALL, b, 750 - width(FONT_SMALL, b), 78, all * 7 / 10, 0, 0);
+         text_ink(FONT_MID, who == AGE_CHILD ? "Allowed for a child" : who == AGE_TEEN ? "Allowed for a teen" : "Allowed for adults, without the passcode", 104, 74, all, 0, 0); snprintf(b, sizeof(b), T("%d of %d"), at + 1, nshelf); text_ink(FONT_SMALL, b, 750 - width(FONT_SMALL, b), 78, all * 7 / 10, 0, 0);
          for (i = top; i < nshelf && i < top + GROWS; i++)
          {
             const char *v = shelf[i].level < 0 ? "No rating" : shelf[i].level == 1 ? "Questionable" : shelf[i].level ? "Explicit" : "Safe"; int s = i == at ? all : all * 13 / 20; y = 112 + (i - top) * 32;
             if (i == at) fill_ink(92, y - 3, 670, 31, 10, all / 8, WHITE_INK);
             pin_shape(118, y + 12, 20, 20, 5, s, WHITE_INK); if (!shelf[i].on) pin_shape(118, y + 12, 16, 16, 3, all, INK(24, 26, 34)); else for (by = 0; by < 13; by++) pin_shape(112 + by, y + 12 + (by < 4 ? by : 7 - by) * 9 / 10, 3, 4, 1, all, INK(10, 11, 16));
-            text_ink(FONT_MID, shelf[i].e->title, 142, y, s, 0, 460); text_ink(FONT_SMALL, v, 750 - width(FONT_SMALL, v), y + 4, s * 3 / 4, 0, 0);
+            text_raw++; text_ink(FONT_MID, shelf[i].e->title, 142, y, s, 0, 460); text_raw--; text_ink(FONT_SMALL, v, 750 - width(FONT_SMALL, v), y + 4, s * 3 / 4, 0, 0);
          }
          middle_ink(FONT_SMALL, "A  Allow or not        Y  All or none        L1 / R1  Page        B  Back", H - 32, all * 3 / 5, 0);
       }

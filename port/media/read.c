@@ -1,20 +1,28 @@
 /* read.c : the reader: turning pages, letter size, paper, contents, and holding the console upright. Books are laid out by book.c, PDF pages drawn by a second thread */
-static const struct { const char *name; uint8_t paper[3], ink[3]; } papers[] = { { "Light", { 248, 248, 240 }, { 24, 24, 26 } }, { "Sepia", { 240, 226, 200 }, { 62, 44, 30 } }, { "Dark", { 18, 19, 23 }, { 196, 198, 204 } } };
+static const struct { const char *name; uint8_t paper[3], ink[3]; } papers[] = { { "White", { 248, 248, 240 }, { 24, 24, 26 } }, { "Sepia", { 240, 226, 200 }, { 62, 44, 30 } }, { "Dark", { 18, 19, 23 }, { 196, 198, 204 } } };
 static int paper; static uint16_t P_, I_, D_;      /* paper, ink, dim ink */
 static void paper_set(void) { const uint8_t *p = papers[paper].paper, *i = papers[paper].ink; P_ = rgb565(p[0], p[1], p[2]); I_ = rgb565(i[0], i[1], i[2]); D_ = rgb565((p[0] + i[0]) / 2, (p[1] + i[1]) / 2, (p[2] + i[2]) / 2); }
 static void reader_load(void) { FILE *h = fopen(MINE "reader.txt", "r"); int a, b, c; if (h) { if (fscanf(h, "%d %d %d", &a, &b, &c) == 3) { if (a >= 14 && a <= 40) text_size = a; paper = b % 3; page_up = c & 1; } fclose(h); } if (paper < 0) paper = 0; paper_set(); }
 static void reader_save(void) { char b[40]; snprintf(b, sizeof(b), "%d %d %d\n", text_size, paper, page_up); save_file("reader.txt", b); }
-static char notice[80]; static uint32_t notice_at; static void notify(const char *f, ...) { va_list a; va_start(a, f); vsnprintf(notice, sizeof(notice), f, a); va_end(a); notice_at = now_ms(); }
+static char notice[160]; static uint32_t notice_at; static void notify(const char *f, ...) { va_list a; va_start(a, f); vsnprintf(notice, sizeof(notice), f, a); va_end(a); notice_at = now_ms(); }
 static int notice_on(void) { return *notice && now_ms() - notice_at < 1600; }
-static void notice_put(void) { int w = page_width(SANS, 17, notice) + 36, x = (PW() - w) / 2, y = PH() - 92; if (!notice_on()) return; page_fill(x, y, w, 40, I_); page_text(SANS, 17, notice, x + 18, y + 26, P_, 0); }
+static void notice_put(void) { int w = page_width(SANS, 17, notice) + 36, x = (PW() - w) / 2, y = PH() - 92; if (!notice_on()) return; page_fill(x, y, w, 40, I_); page_text(SANS, 17, lang_turn(notice), x + 18, y + 26, P_, 0); }
 static void footer(const char *left, const char *right)
 {
    char b[60]; time_t s = time(NULL); struct tm m; int x, y = PH() - 11, rw; gmtime_r(&s, &m); if (clock_known()) snprintf(b, sizeof(b), "%s     %d:%02d", right, m.tm_hour, m.tm_min); else snprintf(b, sizeof(b), "%s", right); if (osd.bat >= 0) { size_t l = strlen(b); snprintf(b + l, sizeof(b) - l, "     %d%%", osd.bat); }
    rw = page_width(SANS, 13, b); x = PW() - 20 - rw; page_text(SANS, 13, b, x, y, D_, 0); page_text(SANS, 13, left, 20, y, D_, x - 50);
 }
-static void keys_help(const char *const *l, int n)
+static const char *keys_part(const char *line, int right)      /* "Next page   A, Right, Down": what it does, or the buttons for it */
 {
-   int i, w = 0, h = n * 27 + 40, x, y; for (i = 0; i < n; i++) { int k = page_width(SANS, 16, l[i]); if (k > w) w = k; } w += 48; x = (PW() - w) / 2; y = (PH() - h) / 2; page_fill(x, y, w, h, I_); for (i = 0; i < n; i++) page_text(SANS, 16, l[i], x + 24, y + 40 + i * 27, P_, 0);
+   static char b[160]; const char *s = T(line), *cut = strstr(s, "   "); if (!cut) return right ? "" : s;
+   if (right) return cut + strspn(cut, " "); snprintf(b, sizeof(b), "%.*s", (int)(cut - s), s); return b;
+}
+static void keys_help(const char *const *l, int n)      /* two columns; smaller letters if they would not fit (a book held upright) */
+{
+   int i, k, side, size = 17, col[2], w, h = n * 27 + 40, x, y;
+   do { size--; col[0] = col[1] = 0; for (i = 0; i < n; i++) for (side = 0; side < 2; side++) if ((k = page_width(SANS, size, keys_part(l[i], side))) > col[side]) col[side] = k; w = col[0] + 32 + col[1] + 48; } while (w > PW() - 16 && size > 11);
+   x = (PW() - w) / 2; y = (PH() - h) / 2; page_fill(x, y, w, h, I_);
+   for (i = 0; i < n; i++) for (side = 0; side < 2; side++) page_text(SANS, size, lang_turn(keys_part(l[i], side)), x + 24 + side * (col[0] + 32), y + 40 + i * 27, P_, 0);
 }
 /* a list to choose from; returns the choice or -1 */
 static int choose(const char *title, char **names, int n, int sel)
@@ -23,25 +31,25 @@ static int choose(const char *title, char **names, int n, int sel)
    while (!stop)
    {
       uint32_t k = upkeep(keys(UP | DOWN | LEFT | RIGHT | L1 | R1), 1); rows = (PH() - 80) / 32; if (k & (UP | LEFT)) sel--; if (k & (DOWN | RIGHT)) sel++; if (k & L1) sel -= rows; if (k & R1) sel += rows; sel = sel < 0 ? 0 : sel >= n ? n - 1 : sel; if (k & BTN_A) return sel; if (k & (BTN_B | SELECT)) return -1; if (!k && !dirty) { usleep(20000); continue; } dirty = 0;
-      top = sel - rows / 2; if (top > n - rows) top = n - rows; if (top < 0) top = 0; page_fill(0, 0, PW(), PH(), P_); page_text(SANS_BOLD, 20, title, 40, 42, I_, PW() - 80);
+      top = sel - rows / 2; if (top > n - rows) top = n - rows; if (top < 0) top = 0; page_fill(0, 0, PW(), PH(), P_); page_text(SANS_BOLD, 20, lang_turn(T(title)), 40, 42, I_, PW() - 80);
       for (i = top; i < n && i < top + rows; i++) { int y = 60 + (i - top) * 32; if (i == sel) page_fill(28, y, PW() - 56, 32, I_); page_text(SANS, 17, names[i], 44, y + 22, i == sel ? P_ : I_, PW() - 100); } screen_show();
    }
    return -1;
 }
 static int reader_keys(uint32_t *k)      /* what all books share. 1: lay out again */
 {
-   int again = 0; if (*k & BTN_Y) { paper = (paper + 1) % 3; paper_set(); notify("Paper: %s", papers[paper].name); reader_save(); } if (*k & START) { page_up = !page_up; notify(page_up ? "Hold the console upright, D-pad below" : "Hold the console as usual"); reader_save(); again = 1; } return again;
+   int again = 0; if (*k & BTN_Y) { paper = (paper + 1) % 3; paper_set(); notify(T("Paper: %s"), T(papers[paper].name)); reader_save(); } if (*k & START) { page_up = !page_up; notify("%s", T(page_up ? "Hold the console upright, D-pad below" : "Hold the console as usual")); reader_save(); again = 1; } return again;
 }
 static int read_text(const char *path)
 {
-   static const char *const how[] = { "A, Right, Down   Next page", "Left, Up   Previous page", "L1 / R1   Chapter", "X   Letter size", "Y   Paper colour", "Start   Upright or on its side", "Select   Contents", "B   Close" }; char side_[40], b[40]; int page, at, dirty = 1, i, seen = 0; double from; uint32_t t0; int nhead = 0, *head;
+   static const char *const how[] = { "Next page   A, Right, Down", "Previous page   Left, Up", "Chapter   L1 / R1", "Letter size   X", "Paper colour   Y", "Upright or on its side   Start", "Contents   Select", "Close   B" }; char side_[40], b[40]; int page, at, dirty = 1, i, seen = 0; double from; uint32_t t0; int nhead = 0, *head;
    if (!book_open(path)) return 3; from = place_get(path, side_, sizeof(side_)); t0 = now_ms(); lay_out(); page = from > 0 ? page_of((int)from) : 0; head = malloc((bk.nb + 1) * sizeof(int)); if (!head) return 1; for (i = 0; i < bk.nb; i++) if (bk.b[i].kind == B_HEAD) head[nhead++] = i;
    fprintf(stderr, "[media] book: %d letters, %d blocks, %d pages, laid out in %u ms, %d chapters\n", bk.n, bk.nb, bk.np, now_ms() - t0, nhead); if (from < 0) seen = -1; at = bk.page[page] < bk.nr ? bk.r[bk.page[page]].at : 0; notice_at = 0; *notice = 0;
    while (!stop)
    {
       uint32_t k = upkeep(keys(LEFT | RIGHT | UP | DOWN), 1); int was = page, ch = -1, had_note = notice_on(); if (seen < 0 && k) { seen = 1; k &= BTN_B; dirty = 1; }
       if (k & BTN_B) break; if (reader_keys(&k)) { lay_out(); page = page_of(at); dirty = 1; } if (k & BTN_Y) dirty = 1;
-      if (k & BTN_X) { text_size = text_size >= 34 ? 16 : text_size + 3; notify("Letter size %d", text_size); reader_save(); lay_out(); page = page_of(at); was = page; dirty = 1; }
+      if (k & BTN_X) { text_size = text_size >= 34 ? 16 : text_size + 3; notify(T("Letter size %d"), text_size); reader_save(); lay_out(); page = page_of(at); was = page; dirty = 1; }
       if (k & (BTN_A | RIGHT | DOWN) && page + 1 < bk.np) page++; if (k & (LEFT | UP) && page > 0) page--;
       for (i = 0; i < nhead && bk.b[head[i]].at <= bk.r[(page + 1 < bk.np ? bk.page[page + 1] : bk.nr) - 1].at; i++) ch = i;
       if (k & R1) { for (i = 0; i < nhead; i++) { int p = page_of(bk.b[head[i]].at); if (p > page) { page = p; break; } } if (i == nhead) page = bk.np - 1; } if (k & L1) { int to = 0; for (i = 0; i < nhead; i++) { int p = page_of(bk.b[head[i]].at); if (p < page) to = p; } page = to; }
@@ -104,15 +112,15 @@ static void toc_read(toc_t *t, obj *n, int deep)
 }
 static int read_pdf(const char *path)
 {
-   static const char *const how[] = { "Up / Down   Move over the page", "A   A screen further", "Left / Right, L1 / R1   Page", "X   Larger or smaller", "Y   Paper colour", "Start   Upright or on its side", "Select   Contents", "B   Close" }; char extra[40], b[40], t[300]; int page = 0, i, seen = 0, r, shown = 0, waiting = 0, dirty = 1, land = 0; double from; float x = 0, y = 0, tx = 0, ty = 0; toc_t toc = { NULL, NULL, 0, 0 }; uint32_t t0 = now_ms(), last = t0;
+   static const char *const how[] = { "Move over the page   Up / Down", "A screen further   A", "Page   Left / Right, L1 / R1", "Larger or smaller   X", "Paper colour   Y", "Upright or on its side   Start", "Contents   Select", "Close   B" }; char extra[40], b[40], t[300]; int page = 0, i, seen = 0, r, shown = 0, waiting = 0, dirty = 1, land = 0; double from; float x = 0, y = 0, tx = 0, ty = 0; toc_t toc = { NULL, NULL, 0, 0 }; uint32_t t0 = now_ms(), last = t0;
    if (FT_Init_FreeType(&pg.ft)) return 1; r = pdf_open(path); if (r < 1) { pdf_close(); wait_say(r < 0 ? "This PDF is locked with a password." : "This PDF is damaged or not supported."); usleep(2200000); return 0; }
    fprintf(stderr, "[media] PDF: %d pages, opened in %u ms\n", pdf.npages, now_ms() - t0); cut = calloc(pdf.npages, 1); cuts = calloc(pdf.npages, sizeof(*cuts)); if (!cut || !cuts) return 1; from = place_get(path, extra, sizeof(extra)); if (from < 0) seen = -1; else { page = (int)from; if (page >= pdf.npages) page = 0; pv.view = atoi(extra) & 3; { const char *c = strchr(extra, ','); if (c) ty = atof(c + 1); } y = ty; }
    toc_read(&toc, get(get(pdf.root, "Outlines"), "First"), 0); title_of(path, t, sizeof(t)); *notice = 0; pv.want = page; pthread_create(&pv.t, NULL, pdf_thread, NULL);
    while (!stop)
    {
       uint32_t now = now_ms(), k = upkeep(keys(LEFT | RIGHT | L1 | R1), 1), h; sheet_t *s; int go = page, view = pv.view, note = notice_on(); float mx, my, dt = clampf((now - last) / 16.f, .5f, 6), was_x = x, was_y = y; last = now; if (seen < 0 && k) { seen = 1; k &= BTN_B; dirty = 1; }
-      if (k & BTN_B) break; if (reader_keys(&k)) { x = y = tx = ty = 0; dirty = 1; pg.quit = pv.busy; } if (k & BTN_Y) dirty = 1; if (k & BTN_X) { view = (view + 1) & 3; notify("%s", views[view]); pg.quit = 1; pv.view = view; tx = ty = x = y = 0; dirty = 1; }
-      if (k & SELECT && toc.c) { int c, near = 0; for (i = 0; i < toc.c; i++) if (toc.p[i] <= page) near = i; c = choose("Contents", toc.n, toc.c, near); if (c >= 0) go = toc.p[c]; key_held = 0xffff; dirty = 1; } else if (k & SELECT) notify("This PDF has no contents list");
+      if (k & BTN_B) break; if (reader_keys(&k)) { x = y = tx = ty = 0; dirty = 1; pg.quit = pv.busy; } if (k & BTN_Y) dirty = 1; if (k & BTN_X) { view = (view + 1) & 3; notify("%s", T(views[view])); pg.quit = 1; pv.view = view; tx = ty = x = y = 0; dirty = 1; }
+      if (k & SELECT && toc.c) { int c, near = 0; for (i = 0; i < toc.c; i++) if (toc.p[i] <= page) near = i; c = choose("Contents", toc.n, toc.c, near); if (c >= 0) go = toc.p[c]; key_held = 0xffff; dirty = 1; } else if (k & SELECT) notify("%s", T("This PDF has no contents list"));
       pthread_mutex_lock(&pv.lock); s = sheet_find(page, view, page_up); h = key_held; mx = s && s->w > PW() ? s->w - PW() : 0; my = s && s->h > PH() ? s->h - PH() : 0; if (s && land) { ty = y = my; land = 0; }
       if (s && !dimmed) { if (h & DOWN) ty += 11 * dt; if (h & UP) ty -= 11 * dt; if (mx > 1) { if (h & RIGHT) tx += 11 * dt; if (h & LEFT) tx -= 11 * dt; } }
       if (k & DOWN && s && y >= my - 1 && page + 1 < pdf.npages) { go = page + 1; } else if (k & UP && s && y < 1 && page > 0) { go = page - 1; land = 1; }
@@ -120,7 +128,7 @@ static int read_pdf(const char *path)
       if (go != page) { page = go; if (!sheet_find(page, view, page_up)) pg.quit = 1; tx = ty = x = y = 0; pv.want = page; pv.ahead = page + 1 < pdf.npages ? page + 1 : -1; dirty = 1; pthread_mutex_unlock(&pv.lock); continue; }
       if (s) { tx = clampf(tx, 0, mx); ty = clampf(ty, 0, my); } pv.want = page; pv.ahead = page + 1 < pdf.npages && !osd.low ? page + 1 : -1; x += (tx - x) * .45f; y += (ty - y) * .45f; if (fabsf(tx - x) < .6f) x = tx; if (fabsf(ty - y) < .6f) y = ty;
       if (*notice && !note) { *notice = 0; dirty = 1; } if (s && !shown) dirty = 1;
-      if (!s && (!waiting || dirty)) { shown = 0; waiting = 1; dirty = 0; pthread_mutex_unlock(&pv.lock); page_fill(0, 0, PW(), PH(), P_); snprintf(b, sizeof(b), "Page %d", page + 1); page_text(SANS, 18, b, (PW() - page_width(SANS, 18, b)) / 2, PH() / 2, D_, 0); notice_put(); screen_show(); continue; }
+      if (!s && (!waiting || dirty)) { shown = 0; waiting = 1; dirty = 0; pthread_mutex_unlock(&pv.lock); page_fill(0, 0, PW(), PH(), P_); snprintf(b, sizeof(b), T("Page %d"), page + 1); page_text(SANS, 18, lang_turn(b), (PW() - page_width(SANS, 18, b)) / 2, PH() / 2, D_, 0); notice_put(); screen_show(); continue; }
       if (s && (dirty || x != was_x || y != was_y)) { shown = 1; waiting = 0; dirty = 0; sheet_put(s, x, y); pthread_mutex_unlock(&pv.lock); snprintf(b, sizeof(b), " %d / %d ", page + 1, pdf.npages); { int w = page_width(SANS, 13, b) + 8; page_fill(PW() - w - 8, PH() - 28, w, 20, I_); page_text(SANS, 13, b, PW() - w - 4, PH() - 13, P_, 0); } if (seen < 0) keys_help(how, 8); notice_put(); screen_show(); continue; }
       pthread_mutex_unlock(&pv.lock); usleep(12000);
    }
@@ -128,5 +136,5 @@ static int read_pdf(const char *path)
 }
 static int book(const char *path)
 {
-   if (!fonts_open()) { wait_say("The letters are missing: retroarch/menu/fonts"); usleep(2000000); return 1; } reader_load(); wait_say("Opening..."); return in_list(path, "pdf") ? read_pdf(path) : read_text(path);
+   if (!fonts_open()) { wait_say("The letters are missing: retroarch/menu/fonts"); usleep(2000000); return 1; } reader_load(); { char b[300]; wait_open(title_of(path, b, sizeof(b))); }; return in_list(path, "pdf") ? read_pdf(path) : read_text(path);
 }

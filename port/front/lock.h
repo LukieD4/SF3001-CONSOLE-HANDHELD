@@ -1,13 +1,12 @@
 /* lock.h : the passcode, and what it is needed for (age.h). Shared by the menu and the media program. Our own code.
  *   menu/lock.txt    "1 ROUNDS SALT HASH", written by the PC app, which alone sets, changes and removes the passcode. No file: no lock
- *   /tmp/lock_open   adults: until when everything is open, in seconds since the console was switched on: LEASE seconds from the passcode
+ *   /tmp/lock_open   adults: there while everything is open: from the passcode until Select is pressed in the menu, the menu sends the console to sleep, or it is switched off
  *   /tmp/lock_one    child and teen: the one file the passcode was given for. The menu forgets it when it comes back
  *   /tmp/lock_tries  wrong tries, and until when to wait
  * Nothing is encrypted: it keeps somebody with the console in hand out, not somebody with the card in a PC. */
 #define LOCK_OPEN "/tmp/lock_open"
 #define LOCK_ONE "/tmp/lock_one"
 #define LOCK_TRIES "/tmp/lock_tries"
-#define LEASE 60
 #define PIN 4
 static struct { int on /* 1 yes, -1 the file is damaged: stays shut */, rounds; uint8_t salt[16], hash[32]; } lk;
 
@@ -47,9 +46,9 @@ static int lock_right(const char *pin)
    uint8_t b[32 + 16 + PIN], h[32]; int i, bad = 0; if (lk.on < 1) return 0; memcpy(b + 32, lk.salt, 16); memcpy(b + 48, pin, PIN); sha_short(b + 32, 16 + PIN, h);
    for (i = 0; i < lk.rounds; i++) { memcpy(b, h, 32); sha_short(b, sizeof(b), h); } for (i = 0; i < 32; i++) bad |= h[i] ^ lk.hash[i]; return !bad;
 }
-static long lock_up(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec; }
-static int lock_left(void) { FILE *h; long end = 0, left; if (age != AGE_ADULT || !(h = fopen(LOCK_OPEN, "r"))) return 0; if (fscanf(h, "%ld", &end) != 1) end = 0; fclose(h); left = end - lock_up(); return left > 0 && left <= LEASE ? (int)left : 0; }      /* seconds it stays open */
-static int lock_shut(void) { return age && !lock_left(); }      /* is it shut now? */
+static int lock_open(void) { return age == AGE_ADULT && !access(LOCK_OPEN, F_OK); }      /* Adult mode: is everything open? */
+static void lock_adult(void) { FILE *h = fopen(LOCK_OPEN, "w"); if (h) { fputs("1\n", h); fclose(h); } }
+static int lock_shut(void) { return age && !lock_open(); }      /* is it shut now? */
 __attribute__((unused)) static void lock_again(void) { unlink(LOCK_OPEN); unlink(LOCK_ONE); }
 static int lock_one(const char *path) { char b[1000] = ""; FILE *h = fopen(LOCK_ONE, "r"); if (!h) return 0; if (fgets(b, sizeof(b), h)) b[strcspn(b, "\n")] = 0; fclose(h); return !strcmp(b, path); }
 
@@ -91,7 +90,7 @@ static int lock_pass(uint32_t ms, const char *name)      /* 1: the right passcod
 {
    static const int8_t dir[4][2] = { { 0, -1 }, { 1, 0 }, { 0, 1 }, { -1, 0 } }; static const char face[] = "YBAX"; char pin[PIN + 1] = "", b[80]; int n = 0, tries = 0, i, ok = 0, done = 0; uint32_t held = 0xffff, t0 = now_ms(), idle = t0, osd_at = 0, until = 0, bad = 0, last = t0, end = 0; int wipe = 0, frames = 0, again, lost = 0, still = 0, all, soft, dot_x; FILE *h;
    if ((h = fopen(LOCK_TRIES, "r"))) { if (fscanf(h, "%d %u", &tries, &until) != 2) tries = 0; fclose(h); }
-   play(SND_OPEN);
+   play(SND_OPEN); screen_fade();
    while (!stop)
    {
       uint32_t t = now_ms(), k = buttons(), press = k & ~held, lit = k; int wait = tries && (int32_t)(until - t) > 0, d, x = 0; float in, out;
@@ -106,7 +105,7 @@ static int lock_pass(uint32_t ms, const char *name)      /* 1: the right passcod
       in = ease((t - t0) / 220.f); out = done ? 1 - ease((t - end) / 180.f) : 1; in *= out; if (wait || lk.on < 0) lit = 0;
       all = parts(in); soft = all * 17 / 20; if (bad && t - bad < 450) { float a = (t - bad) / 450.f; x = (int)(14 * (1 - a) * sinf(a * 22)); } dot_x = W / 2 - 54 + x; /* all numbers first: nothing below keeps a decimal one */
       set_light(1); backdrop(ms, 1, .55f); corner(1);
-      paint_id(ICON_LOCK + 1, W / 2 - 20, 30, all * 19 / 20, WHITE_INK); middle_ink(FONT_BIG, "Enter passcode", 78, all, all / 2); if (name && *name) middle_ink(FONT_SMALL, name, 116, all * 7 / 10, all * 7 / 20);
+      paint_id(ICON_LOCK + 1, W / 2 - 20, 30, all * 19 / 20, WHITE_INK); middle_ink(FONT_BIG, "Enter passcode", 78, all, all / 2); if (name && *name) { text_raw++; middle_ink(FONT_SMALL, name, 116, all * 7 / 10, all * 7 / 20); text_raw--; }
       pin_shape(214, 288, 216, 216, 108, all / 10, WHITE_INK); pin_shape(640, 288, 216, 216, 108, all / 10, WHITE_INK);
       for (i = 0; i < 4; i++)
       {
@@ -116,7 +115,7 @@ static int lock_pass(uint32_t ms, const char *name)      /* 1: the right passcod
       pin_key(8, 150, 142, 128, 38, 19, all, lit); pin_key(9, 704, 142, 128, 38, 19, all, lit); text_ink(FONT_SMALL, "L", 66, 134, all * 3 / 5, 0, 0); text_ink(FONT_SMALL, "R", 780, 134, all * 3 / 5, 0, 0);
       if (bad && t - bad < 450) {} else if (wipe) { wipe = n = 0; *pin = 0; }
       for (i = 0; i < PIN; i++) { int r = i < n ? 9 : 7; pin_shape(dot_x + i * 36, 288, r * 2, r * 2, r, i < n ? all : all * 3 / 10, bad && t - bad < 450 ? RED_INK : WHITE_INK); }
-      if (lk.on < 0) middle_ink(FONT_SMALL, "Set a new one", 320, soft, 0), middle_ink(FONT_SMALL, "with the PC app", 340, soft, 0); else if (wait) { snprintf(b, sizeof(b), "Wait %u s", (until - t + 999) / 1000); middle_ink(FONT_SMALL, b, 322, soft, 0); } else if (bad && t - bad < 2500) middle_ink(FONT_SMALL, "Wrong passcode", 322, soft, 0);
+      if (lk.on < 0) middle_ink(FONT_SMALL, "Set a new one", 320, soft, 0), middle_ink(FONT_SMALL, "with the PC app", 340, soft, 0); else if (wait) { snprintf(b, sizeof(b), T("Wait %u s"), (until - t + 999) / 1000); middle_ink(FONT_SMALL, b, 322, soft, 0); } else if (bad && t - bad < 2500) middle_ink(FONT_SMALL, "Wrong passcode", 322, soft, 0);
       middle_ink(FONT_SMALL, "Select  Erase        Start  Back", H - 32, all * 3 / 5, 0);
       if (all == 256) for (i = 0; i < 10; i++)      /* is every digit there? Only the missing one is painted again, before anyone sees it */
       {
@@ -125,7 +124,7 @@ static int lock_pass(uint32_t ms, const char *name)      /* 1: the right passcod
          for (again = 0; again < 8 && pin_lost(i, kx, ky); again++) { lost++; pin_text(FONT_BIG, '0' + i, kx, ky, all, WHITE_INK); }
          if (again == 8) still++;
       }
-      frames++; screen_show();
+      screen_show(); if (!frames++) t0 = now_ms();
       if (done && t - end >= 180) break;
       if (!done && n == PIN && !wipe)      /* the last dot is on the screen by now */
       {
@@ -139,7 +138,7 @@ static int lock_pass(uint32_t ms, const char *name)      /* 1: the right passcod
 /* asks when it has to. 1: go on. Adults: everything is open for a while. Child and teen: only this file, path NULL is something without one */
 static int lock_ask(uint32_t ms, const char *name, const char *path)
 {
-   FILE *h; if (!lock_shut() || (path && lock_one(path))) return 1; if (!lock_pass(ms, name)) return 0;
-   if (age == AGE_ADULT) { if ((h = fopen(LOCK_OPEN, "w"))) { fprintf(h, "%ld\n", lock_up() + LEASE); fclose(h); } } else if (path && (h = fopen(LOCK_ONE, "w"))) { fprintf(h, "%s\n", path); fclose(h); }
+   FILE *h; if (!lock_shut()) return 1; if (path && lock_one(path)) return 1; if (!lock_pass(ms, name)) return 0;
+   if (age == AGE_ADULT) lock_adult(); else if (path && (h = fopen(LOCK_ONE, "w"))) { fprintf(h, "%s\n", path); fclose(h); }
    return 1;
 }

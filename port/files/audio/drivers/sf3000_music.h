@@ -41,7 +41,7 @@ typedef struct
    char path[900], ask[900], title[160], artist[160], album[148];
    volatile int32_t chord;               /* goes up when osd.so used L1 or R1 together with the volume buttons: that press is not for the program on the screen */
    volatile int32_t volume;              /* L2 + volume: 0..100, kept in menu/music.txt by osd.so */
-   volatile int32_t game;                /* the setting "Music in games": 0..256. loud = both together */
+   volatile int32_t game;                /* how loud in games: 0..256. loud = both together */
    int16_t s[SF_MUSIC_RING][2];
 } sf_music_t;
 #define SF_MUSIC_HEAD offsetof(sf_music_t, s)

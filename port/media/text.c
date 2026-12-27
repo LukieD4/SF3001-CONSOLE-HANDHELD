@@ -21,6 +21,7 @@ static void page_fill(int x, int y, int w, int h, uint16_t c)
 }
 static FT_Library ft; enum { SERIF, SERIF_BOLD, SERIF_ITALIC, SANS, SANS_BOLD, MONO, FACES }; static FT_Face faces[FACES], far_face;
 static FT_Face far(void) { static int tried; if (!tried) { tried = 1; if (FT_New_Face(ft, CARD "cubegm/font.ttf", 0, &far_face)) far_face = NULL; } return far_face; }      /* the original menu's font, for Chinese */
+static FT_Face far_two; static FT_Face far_kr(void) { static int tried; if (!tried) { tried = 1; if (FT_New_Face(ft, CARD "cubegm/Arial_kr.ttf", 0, &far_two)) far_two = NULL; } return far_two; }      /* and Korean */
 static int fonts_open(void)
 {
    static const char *const n[] = { "DejaVuSerif", "DejaVuSerif-Bold", "DejaVuSerif-Italic", "DejaVuSans", "DejaVuSans-Bold", "DejaVuSansMono" }; int i, k = 0; if (ft) return faces[SANS] != NULL; if (FT_Init_FreeType(&ft)) return 0;
@@ -39,8 +40,9 @@ static const glyph_t *glyph(int face, int size, unsigned c)
    for (i = key * 2654435761u >> 20; glyphs[i].key; i = (i + 1) & (GLYPHS - 1)) if (glyphs[i].key == key) return &glyphs[i];
    g = &glyphs[i]; g->key = key; glyph_n++; if (!(id = FT_Get_Char_Index(f, c)) && f != faces[SANS] && FT_Get_Char_Index(faces[SANS], c)) { f = faces[SANS]; id = FT_Get_Char_Index(f, c); }
    if (!id && c > 255 && far() && FT_Get_Char_Index(far_face, c)) { f = far_face; id = FT_Get_Char_Index(f, c); }
+   if (!id && c > 255 && far_kr() && FT_Get_Char_Index(far_kr(), c)) { f = far_kr(); id = FT_Get_Char_Index(f, c); }
    FT_Set_Pixel_Sizes(f, 0, size); if (FT_Load_Glyph(f, id, FT_LOAD_TARGET_LIGHT) || FT_Render_Glyph(f->glyph, FT_RENDER_MODE_NORMAL)) return g;
-   s = f->glyph; g->adv = s->advance.x; g->w = s->bitmap.width; g->h = s->bitmap.rows; g->x = s->bitmap_left; g->y = s->bitmap_top;
+   s = f->glyph; g->adv = s->advance.x; g->w = s->bitmap.width; g->h = s->bitmap.rows; g->x = s->bitmap_left; g->y = s->bitmap_top - (far_face && f == far_face ? size * 3 / 20 : far_two && f == far_two ? (size + 4) / 10 : 0);      /* those two stand too high */
    if (g->w && g->h && (g->m = malloc(g->w * g->h))) { int y; for (y = 0; y < g->h; y++) memcpy(g->m + y * g->w, s->bitmap.buffer + y * s->bitmap.pitch, g->w); } else g->w = g->h = 0;
    return g;
 }

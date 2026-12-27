@@ -13,7 +13,8 @@ def search(p): p.ring(43, 43, 28, 9); p.line([(64, 64), (85, 85)], 10)
 def globe(p): p.ring(50, 50, 40, 8); p.line([(12, 50), (88, 50)], 7); p.line([(50, 12), (50, 88)], 7); [p.line([(50 + s * 19 * __import__('math').sin(t * .1571), 12 + t * 3.8) for t in range(21)], 7) for s in (-1, 1)]
 def update(p): p.arc(50, 50, 33, 20, 160, 9); p.arc(50, 50, 33, 200, 340, 9); p.poly([(94, 44), (70, 47), (86, 23)]); p.poly([(6, 56), (30, 53), (14, 77)])
 def tick(p): p.dot(50, 50, 40); p.line([(31, 51), (45, 65), (70, 37)], 9, 0)
-want = {k: g['ICONS'][k] for k in ('photo', 'note', 'film', 'book', 'camera', 'sound', 'info', 'lock')} | dict(upload=upload, card=card, eject=eject, save=save, search=search, tick=tick, globe=globe, update=update)
+def chip(p): p.box(24, 24, 76, 76, 7); p.box(36, 36, 64, 64, 3, 0); [(p.box(x, 9, x + 7, 27, 2), p.box(x, 73, x + 7, 91, 2), p.box(9, x, 27, x + 7, 2), p.box(73, x, 91, x + 7, 2)) for x in (32, 46.5, 61)]
+want = {k: g['ICONS'][k] for k in ('pad', 'photo', 'note', 'film', 'book', 'camera', 'sound', 'info', 'lock')} | dict(upload=upload, card=card, eject=eject, save=save, search=search, tick=tick, globe=globe, update=update, chip=chip)
 C = 192; sheet = Image.new('L', (C * len(want), C))
 for i, f in enumerate(want.values()): p = Pen(); f(p); sheet.paste(p.i.resize((C - 16, C - 16), Image.LANCZOS), (i * C + 8, 8))
 a = np.asarray(sheet); np.save(OUT / 'icons.npy', a) if '--npy' in sys.argv else None

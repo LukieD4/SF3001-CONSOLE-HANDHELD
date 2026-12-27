@@ -5,17 +5,29 @@
  *  The stock 'cubevol' service reads the buttons and publishes them as one
  *  32-bit word in System V shared memory, keyed by ftok("/tmp/joy_key", 'a').
  */
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 #include <sys/ipc.h>
 #include <sys/shm.h>
 
 #include <libretro.h>
 #include <retro_miscellaneous.h>
+#include <features/features_cpu.h>
+#include <string/stdstring.h>
 
 #include "../input_driver.h"
+#include "../../command.h"
+#include "../../configuration.h"
+#include "../../core_option_manager.h"
+#include "../../frontend/frontend_driver.h"
+#include "../../paths.h"
+#include "../../runloop.h"
 #include "../../tasks/tasks_internal.h"
 #include "../../verbosity.h"
 
@@ -24,6 +36,13 @@
 #define SF3000_FN_BIT   16 /* seen on the related R36SX; unconfirmed on SF3000 */
 
 extern uint64_t lifecycle_state;
+
+void sf3000_audio_rest(void); /* sf3000_audio.c */
+void sf3000_audio_wake(void);
+void sf3000_video_rest(void); /* sf3000_gfx.c */
+bool sf3000_video_wake(void);
+bool sf3000_turned(void);
+void sf3000_park_check(void);
 
 /* Index = bit in the shared word. The word names the face buttons by their labels,
  * and the console has Y at the top, X left, B right and A at the bottom. RetroArch
@@ -41,12 +60,13 @@ static const uint8_t sf3000_bit_to_retro[16] = {
 
 static volatile uint32_t *pad_word = NULL;
 static uint16_t pad_state          = 0;
+static bool pad_turned             = false; /* the console is held the other way up: so is the D-pad */
 static bool pad_fn_was_down        = false;
 static bool pad_hush_start         = false;
 static unsigned pad_retry          = 0;
 
 /* Start + Select. A tap opens or closes RetroArch's menu when it is let go,
- * holding it ends the game and brings our own menu back. */
+ * holding it sets the game aside (or ends it) and brings our own menu back. */
 #define SF3000_BOTH    ((1u << 3) | 1u)
 #define SF3000_HOLD_MS 1000
 #define SF3000_KEY_MS  100 /* how long RetroArch gets to see the order */
@@ -55,6 +75,8 @@ static bool pad_both_done          = false;
 static bool pad_hush_both          = false;
 static uint32_t pad_order_at       = 0;
 static int pad_order               = -1;
+static bool pad_hush_all           = false; /* back from the menu: what is still held is not for the game */
+static bool pad_park               = false; /* the game is to be set aside */
 
 #ifndef SF3000_CLOCK
 static uint32_t sf3000_clock(void)
@@ -98,6 +120,7 @@ static void *sf3000_joypad_init(void *data)
    pad_both_since  = 0;
    pad_hush_both   = true; /* still held from before: not for the game */
    pad_order       = -1;
+   pad_turned      = sf3000_turned();
    BIT64_CLEAR(lifecycle_state, RARCH_QUIT_KEY);
    BIT64_CLEAR(lifecycle_state, RARCH_MENU_TOGGLE);
 
@@ -177,6 +200,15 @@ static void sf3000_joypad_poll(void)
    }
 
    raw = *pad_word;
+   if (pad_turned)
+      raw = (raw & ~0xf0u) | (raw >> 2 & 0x30) | (raw << 2 & 0xc0);
+   if (pad_hush_all)
+   {
+      if (raw & 0xffff)
+         raw &= ~0xffffu;
+      else
+         pad_hush_all = false;
+   }
    /* R2 + Start takes a screenshot (osd.so does that): keep that Start from the game, as it often means pause */
    if (!(raw & (1u << 3)))
       pad_hush_start = false;
@@ -201,7 +233,10 @@ static void sf3000_joypad_poll(void)
       else if (now - pad_both_since >= SF3000_HOLD_MS)
       {
          RARCH_LOG("[SF3000] Start + Select held: back to the console's menu.\n");
-         sf3000_order(RARCH_QUIT_KEY, now);
+         if (getenv("SF3000_PARK"))
+            pad_park = true;
+         else
+            sf3000_order(RARCH_QUIT_KEY, now);
          pad_both_done = true;
       }
    }
@@ -227,6 +262,98 @@ static void sf3000_joypad_poll(void)
       pad_order = -1;
    }
    pad_fn_was_down = fn;
+}
+
+/* A game set aside: everything is saved, the screen and the sound device are given back,
+ * and this program sleeps until start.sh writes "go" or "quit" into the pipe.
+ * Called by RetroArch's main loop between two pictures (apply.py).
+ * SF3000_PARK holds the process number of start.sh; without it, holding the buttons ends the game. */
+#define SF3000_PIPE   "/tmp/park"
+#define SF3000_PARKED "/tmp/park.ok"
+
+static void sf3000_first_to_go(const char *score) /* if memory runs out: this one, not the menu */
+{
+   int fd = open("/proc/self/oom_score_adj", O_WRONLY);
+   if (fd < 0)
+      return;
+   if (write(fd, score, strlen(score)) < 0) { }
+   close(fd);
+}
+
+/* The emulator's options go to the card now, because the console's menu may change them while the game sleeps */
+static void sf3000_options_save(runloop_state_t *running)
+{
+   config_file_t *conf;
+   const char *path = path_get(RARCH_PATH_CORE_OPTIONS);
+   if (!running->core_options)
+      return;
+   if (string_is_empty(path))
+      path = running->core_options->conf_path;
+   if (string_is_empty(path) || !(conf = config_file_new_from_path_to_string(path)))
+      return;
+   core_option_manager_flush(running->core_options, conf);
+   config_file_write(conf, path, true); /* does nothing if nothing changed */
+   config_file_free(conf);
+}
+
+void sf3000_park_check(void)
+{
+   char word[8]             = "";
+   int fd                   = -1;
+   uint32_t from            = sf3000_clock();
+   runloop_state_t *running = runloop_state_get_ptr();
+   const char *shell        = getenv("SF3000_PARK");
+
+   if (!pad_park)
+      return;
+   pad_park = false;
+   if (!shell || atoi(shell) < 2 || access(SF3000_PIPE, F_OK)
+         || !(running->flags & RUNLOOP_FLAG_CORE_RUNNING))
+   {
+      sf3000_order(RARCH_QUIT_KEY, sf3000_clock() | 1);
+      return;
+   }
+
+   command_event(CMD_EVENT_SAVE_FILES, NULL);
+   sf3000_options_save(running);
+   if (config_get_ptr()->bools.savestate_auto_save) /* "Resume games" */
+      command_event_save_auto_state();
+   sf3000_audio_rest();
+   sf3000_video_rest();
+   sf3000_first_to_go("900");
+   RARCH_LOG("[SF3000] Game set aside, saved in %u ms.\n", (unsigned)(sf3000_clock() - from));
+   from = sf3000_clock();
+   if ((fd = open(SF3000_PARKED, O_WRONLY | O_CREAT, 0644)) >= 0)
+      close(fd);
+   if (fd >= 0 && kill(atoi(shell), SIGUSR1) == 0)
+   {
+      while ((fd = open(SF3000_PIPE, O_RDONLY)) < 0 && errno == EINTR
+            && frontend_driver_get_signal_handler_state() != 1) { }
+      if (fd >= 0)
+      {
+         if (read(fd, word, sizeof(word) - 1) < 0)
+            word[0] = 0;
+         close(fd);
+      }
+   }
+   sf3000_first_to_go("0");
+
+   pad_state      = 0;
+   pad_both_since = 0;
+   pad_hush_all   = true;
+   if (strncmp(word, "go", 2) || !sf3000_video_wake())
+   {
+      RARCH_LOG("[SF3000] Game ends after %u s aside.\n", (unsigned)(sf3000_clock() - from) / 1000);
+      path_set(RARCH_PATH_CORE_OPTIONS, "/tmp/park.opt"); /* its old options must not replace newer ones on the card */
+      sf3000_order(RARCH_QUIT_KEY, sf3000_clock() | 1);
+      return;
+   }
+   pad_turned = sf3000_turned();
+   sf3000_audio_wake();
+   running->frame_time_last       = 0; /* the time away does not count */
+   running->core_runtime_last     = cpu_features_get_time_usec();
+   running->frame_limit_last_time = running->core_runtime_last;
+   RARCH_LOG("[SF3000] Game goes on after %u s aside.\n", (unsigned)(sf3000_clock() - from) / 1000);
 }
 
 static const char *sf3000_joypad_name(unsigned port)

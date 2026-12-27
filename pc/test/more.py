@@ -15,8 +15,8 @@ def picker():
     big = U / 'Huge.mkv'; big.write_bytes(b''); subprocess.run(['fsutil', 'sparse', 'setflag', str(big)], check=True, capture_output=True); subprocess.run(['fsutil', 'file', 'seteof', str(big), str(700 * 10**9)], check=True, capture_output=True); a.drop(big); a.calm(); time.sleep(.1); ok('too big: refused before copying', 'only' in a.state()['toast'] and 'is free' in a.state()['toast'], a.state()['toast']); big.unlink(); a.close()
 def sizes():
     for w, h in ((640, 480), (1900, 900)):
-        a = App(K, D / 'out2', (w, h)); a.wait(lambda v: v['pics'] > 3); a.click(ITEM, 1); time.sleep(.9); a.shot(f'size{w}.png'); z = a.state()['zones']; ok(f'{w} wide: every section and a search box in reach', len([1 for q in z if q[0] == GO]) == 5 and (w < 700 or any(q[0] == SEARCH for q in z)), a.state()['frame']); 
-        if w > 700: a.click(GO, 4); time.sleep(.8); a.shot('wide-card.png')
+        a = App(K, D / 'out2', (w, h)); a.wait(lambda v: v['pics'] > 3); a.click(ITEM, 1); time.sleep(.9); a.shot(f'size{w}.png'); z = a.state()['zones']; ok(f'{w} wide: every section and a search box in reach', len([1 for q in z if q[0] == GO]) == 7 and (w < 700 or any(q[0] == SEARCH for q in z)), a.state()['frame']); 
+        if w > 700: a.click(GO, name='Card'); time.sleep(.8); a.shot('wide-card.png')
         a.close()
 def eject():      # C: is not removable, so the program must refuse before touching anything
     p = subprocess.Popen([str(EXE), '--test', '--eject', 'C:']); time.sleep(1.5); a = App.__new__(App); a.p, a.tmp, a.h = p, D / 'out2', None; found = []

@@ -160,11 +160,8 @@ static void *sf3000_audio_feeder(void *data)
    return NULL;
 }
 
-static void sf3000_audio_free(void *data)
+static void sf3000_audio_shut(sf3000_audio_t *aud)
 {
-   sf3000_audio_t *aud = (sf3000_audio_t*)data;
-   if (!aud)
-      return;
    if (aud->feeding)
    {
       aud->feeding = false;
@@ -176,26 +173,23 @@ static void sf3000_audio_free(void *data)
       munmap(aud->tap, sizeof(sf_tap_t));
    if (aud->fd >= 0)
       close(aud->fd);
-   free(aud);
+   aud->music       = NULL;
+   aud->tap         = NULL;
+   aud->fd          = -1;
+   aud->start_time  = 0;
+   aud->frames_sent = 0;
+   aud->music_gain  = 0;
 }
 
-static void *sf3000_audio_init(const char *device, unsigned rate,
-      unsigned latency, unsigned block_frames, unsigned *new_rate)
+static bool sf3000_audio_open(sf3000_audio_t *aud)
 {
    uint8_t cfg[HC_AUDDEC_CFG_SIZE];
    int snd_fd;
-   sf3000_audio_t *aud = (sf3000_audio_t*)calloc(1, sizeof(*aud));
-
-   if (!aud)
-      return NULL;
-
-   aud->rate          = rate ? rate : 48000;
-   aud->buffer_frames = (aud->rate * MAX(latency, 32)) / 1000;
 
    if ((aud->fd = open("/dev/auddec", O_RDWR)) < 0)
    {
       RARCH_ERR("[SF3000] Cannot open /dev/auddec.\n");
-      goto error;
+      return false;
    }
 
    memset(cfg, 0, sizeof(cfg));
@@ -209,7 +203,7 @@ static void *sf3000_audio_init(const char *device, unsigned rate,
    if (ioctl(aud->fd, HC_AUDDEC_INIT, cfg) != 0)
    {
       RARCH_ERR("[SF3000] Sound device rejected %u Hz stereo.\n", aud->rate);
-      goto error;
+      return false;
    }
    ioctl(aud->fd, HC_AUDDEC_START, 0);
 
@@ -224,7 +218,6 @@ static void *sf3000_audio_init(const char *device, unsigned rate,
    }
 
    aud->tap = sf_tap_map();
-   pthread_mutex_init(&aud->lock, NULL);
    if (aud->rate == 48000 && (aud->music = sf_music_map(1)))
    {
       if (!sf_music_alive(aud->music))
@@ -242,11 +235,54 @@ static void *sf3000_audio_init(const char *device, unsigned rate,
 
    RARCH_LOG("[SF3000] Sound at %u Hz, %u frames buffered%s.\n",
          aud->rate, aud->buffer_frames, aud->music ? ", with music" : "");
-   return aud;
+   return true;
+}
 
-error:
-   sf3000_audio_free(aud);
-   return NULL;
+static sf3000_audio_t *sf3000_audio_live;
+
+/* While a game is set aside, the console's menu has the sound device (sf3000_joypad.c) */
+void sf3000_audio_rest(void)
+{
+   if (sf3000_audio_live)
+      sf3000_audio_shut(sf3000_audio_live);
+}
+
+void sf3000_audio_wake(void)
+{
+   if (sf3000_audio_live && !sf3000_audio_open(sf3000_audio_live))
+      sf3000_audio_shut(sf3000_audio_live); /* the game goes on without sound */
+}
+
+static void sf3000_audio_free(void *data)
+{
+   sf3000_audio_t *aud = (sf3000_audio_t*)data;
+   if (!aud)
+      return;
+   if (sf3000_audio_live == aud)
+      sf3000_audio_live = NULL;
+   sf3000_audio_shut(aud);
+   free(aud);
+}
+
+static void *sf3000_audio_init(const char *device, unsigned rate,
+      unsigned latency, unsigned block_frames, unsigned *new_rate)
+{
+   sf3000_audio_t *aud = (sf3000_audio_t*)calloc(1, sizeof(*aud));
+
+   if (!aud)
+      return NULL;
+
+   aud->fd            = -1;
+   aud->rate          = rate ? rate : 48000;
+   aud->buffer_frames = (aud->rate * MAX(latency, 32)) / 1000;
+   pthread_mutex_init(&aud->lock, NULL);
+   if (!sf3000_audio_open(aud))
+   {
+      sf3000_audio_free(aud);
+      return NULL;
+   }
+   sf3000_audio_live = aud;
+   return aud;
 }
 
 static ssize_t sf3000_audio_write(void *data, const void *s, size_t len)
@@ -256,6 +292,12 @@ static ssize_t sf3000_audio_write(void *data, const void *s, size_t len)
    size_t written      = 0;
 
    len -= len % SF3000_FRAME_BYTES;
+   if (aud->fd < 0) /* no sound device: keep the game's pace all the same */
+   {
+      if (!aud->nonblock)
+         retro_sleep((unsigned)(len / SF3000_FRAME_BYTES * 1000 / aud->rate));
+      return len;
+   }
 
    while (written < len)
    {

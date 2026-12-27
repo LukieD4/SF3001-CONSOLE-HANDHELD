@@ -4,7 +4,7 @@
  * It takes over one library call, lv_timer_handler, which cubevol makes about 50 times a second, does its own small jobs, and passes the call on.
  * Without this file cubevol works as before.
  *
- * Other programs write lines to /tmp/osd:       toast ICON|TEXT|SMALL TEXT   light PERCENT   cap PERCENT   low auto|on|off   tune PERCENT   dim 0|1   sleep 0|1   menu 0|1   guess 0|1
+ * Other programs write lines to /tmp/osd:       toast ICON|TEXT|SMALL TEXT   hush TEXT   turn 0|1   light PERCENT   cap PERCENT   low auto|on|off   tune PERCENT   dim 0|1   sleep 0|1   menu 0|1   guess 0|1
  * and read /tmp/osd.state:                      bat PERCENT mv N charge 0|1 low 0|1 light PERCENT card 0|1 base PERCENT menu 0|1 shots N cap PERCENT tune PERCENT      (tune: the music's own volume; shots: screenshots taken since power-on; base: the setting, before low power lowers it; cap: the most light in low power mode)
  * Both brightnesses are kept in retroarch/menu/light.txt, whoever changes them.
  */
@@ -32,12 +32,15 @@
 #include <time.h>
 #include <unistd.h>
 #include "icons.h"
+#include "see.h"
 #include "../files/audio/drivers/sf3000_music.h"
+#include "../front/simple.h"
 
 /* ---- the drawing library (LVGL 8.3), only what is needed */
 typedef void obj; typedef struct { int16_t x, y; } point; typedef struct { uint32_t full; } colour;
 extern obj *lv_obj_create(obj *), *lv_label_create(obj *), *lv_disp_get_layer_top(void *);
 extern int  lv_obj_is_valid(obj *);
+typedef struct { int16_t x1, y1, x2, y2; } area; extern obj *lv_disp_get_scr_act(void *), *lv_disp_get_layer_sys(void *), *lv_obj_get_child(obj *, int32_t); extern uint32_t lv_obj_get_child_cnt(obj *); extern void lv_obj_invalidate(obj *); extern void lv_obj_get_coords(obj *, area *); extern _Bool lv_obj_has_flag(obj *, uint32_t);
 extern void lv_obj_del(obj *), lv_obj_set_size(obj *, int, int), lv_obj_set_pos(obj *, int, int), lv_obj_clear_flag(obj *, uint32_t), lv_obj_add_flag(obj *, uint32_t), lv_label_set_text(obj *, const char *);
 extern void lv_obj_set_y(obj *, int), lv_obj_set_style_bg_opa(obj *, int, uint32_t), lv_obj_set_style_radius(obj *, int, uint32_t), lv_obj_set_style_border_width(obj *, int, uint32_t), lv_obj_set_style_bg_img_src(obj *, const void *, uint32_t);
 extern void lv_obj_set_style_pad_top(obj *, int, uint32_t), lv_obj_set_style_pad_bottom(obj *, int, uint32_t), lv_obj_set_style_pad_left(obj *, int, uint32_t), lv_obj_set_style_pad_right(obj *, int, uint32_t), lv_obj_set_style_text_font(obj *, const void *, uint32_t);
@@ -74,6 +77,19 @@ static uint32_t clock_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONI
 static uint32_t *joy;               /* the buttons, as cubevol publishes them */
 static int in_menu, guess = 1;      /* our menu is on screen; the time of day is only an estimate */
 
+/* ---- the console held the other way up: everything on this layer turns with it. cubevol sets the layer up itself, through this call */
+static int turned; static uint32_t turn_at;
+void fbdev_set_rotate_and_resolution_sw(int r, int w, int h)
+{
+   static void (*real)(int, int, int); if (!real) real = (void (*)(int, int, int))dlsym(RTLD_NEXT, "fbdev_set_rotate_and_resolution_sw");
+   if (real) real(r == 270 && turned ? 90 : r, w, h);
+}
+static void turn_to(int on)
+{
+   if (on == turned) return; turned = on; fbdev_set_rotate_and_resolution_sw(270, H, W); note("the picture is %s", on ? "turned" : "as usual");
+   lv_obj_invalidate(lv_disp_get_scr_act(NULL)); lv_obj_invalidate(lv_disp_get_layer_top(NULL)); lv_obj_invalidate(lv_disp_get_layer_sys(NULL)); turn_at = now | 1;      /* this clears the layer and switches it off until something is drawn */
+}
+
 /* ---- messages */
 typedef struct { const pic_t *pic; char text[96], small[96]; } note_t;
 static note_t queue[6]; static int queued;
@@ -89,34 +105,51 @@ static obj *plain(obj *parent, int x, int y, int w, int h, int radius, int dark)
 static obj *picture(obj *parent, const pic_t *p, int x, int y) { obj *o = plain(parent, x, y, p->head >> 10 & 2047, p->head >> 21, 0, 0); lv_obj_set_style_bg_img_src(o, p, 0); return o; }
 static obj *words(obj *parent, const char *s, const void *font, uint32_t ink, int x, int y) { obj *o = lv_label_create(parent); colour c = { ink }; lv_label_set_text(o, s); lv_obj_set_style_text_font(o, font, 0); lv_obj_set_style_text_color(o, c, 0); lv_obj_set_pos(o, x, y); return o; }
 static int wide(const char *s, const void *font) { point p = { 0, 0 }; lv_txt_get_size(&p, s, font, 0, 0, 4000, 0); return p.x; }
+/* Messages about the same thing: only the newest is true. Songs that were passed over, or a pause that is over, must not be read out one by one afterwards. 0: each one counts (achievements, warnings) */
+static int about(const note_t *n)
+{
+   if (n->pic == &pic_note) return 1; if (n->pic == &pic_phones) return 2; if (n->pic == &pic_camera) return 3; if (!strncmp(n->text, "Low power mode", 14)) return 4;
+   return strstr(n->text, "avourites") ? 5 : 0;
+}
+static int renew;      /* the message on screen has new words: change it where it stands */
 static void toast(const char *icon, const char *text, const char *small)
 {
-   note_t n; unsigned i; memset(&n, 0, sizeof(n)); n.pic = &pic_info;
+   note_t n; unsigned i; int k; memset(&n, 0, sizeof(n)); n.pic = &pic_info;
    for (i = 0; i < sizeof(pics) / sizeof(*pics); i++) if (!strcmp(pics[i].name, icon)) n.pic = pics[i].pic;
-   snprintf(n.text, sizeof(n.text), "%s", text); snprintf(n.small, sizeof(n.small), "%s", small ? small : "");
-   if (queued && !strcmp(queue[queued - 1].text, n.text)) { queue[queued - 1] = n; return; }      /* no repeats */
+   snprintf(n.text, sizeof(n.text), "%s", simple(text)); snprintf(n.small, sizeof(n.small), "%s", simple(small ? small : ""));
+   for (k = 0; k < queued; k++) if (about(&n) ? about(&queue[k]) == about(&n) : queue[k].pic == n.pic && !strcmp(queue[k].text, n.text)) { if (!k && t.box && (about(&n) || strcmp(queue[0].small, n.small))) renew = 1; queue[k] = n; note("message, in place: %s | %s", n.text, n.small); return; }
    if (queued == 6) { memmove(queue + 1, queue + 2, 4 * sizeof(n)); queued--; }
    queue[queued++] = n; note("message: %s | %s", n.text, n.small);
 }
 #define SLIDE_MS 220
 #define STAY_MS  3600
+#define STAY (queued > 2 ? STAY_MS / 2 : STAY_MS)
+static void hush(const char *text)      /* this message is out of date: one on screen leaves at once, one that waits never comes */
+{
+   int i = 0; if (t.box && queued) { if (!strcmp(queue[0].text, text) && now - t.since < SLIDE_MS + (uint32_t)STAY) t.since = now - SLIDE_MS - STAY; i = 1; }
+   for (; i < queued; i++) if (!strcmp(queue[i].text, text)) { queued--; memmove(queue + i, queue + i + 1, (queued - i) * sizeof(note_t)); i--; }
+}
 static int asleep;
+static void message_make(void)
+{
+   note_t *n = &queue[0]; const void *big = lv_font_montserrat_22, *little = lv_font_montserrat_16; int w = wide(n->text, big), w2 = *n->small ? wide(n->small, little) : 0;
+   if (w > W - 140) { big = lv_font_montserrat_18; w = wide(n->text, big); }
+   if (w2 > w) w = w2;
+   if (w > W - 100) w = W - 100;
+   t.h = *n->small ? 62 : 46; w += 74; t.box = plain(lv_disp_get_layer_top(NULL), (W - w) / 2, -t.h, w, t.h, 23, 205);
+   t.pic = picture(t.box, n->pic, 15, (t.h - 28) / 2); t.a = words(t.box, n->text, big, 0xffffffff, 54, *n->small ? 8 : 10); if (*n->small) t.b = words(t.box, n->small, little, 0xffc8ccd6, 54, 34);
+   t.since = now; t.leaving = 0; t.y = -t.h;
+}
 static void messages(void)
 {
+   if (!t.box) renew = 0;
    if (asleep) { queued = 0; if (t.box) { lv_obj_del(t.box); t.box = NULL; } return; }      /* nobody is looking, and showing it could light the screen */
-   if (!t.box && queued && !card_box)
-   {
-      note_t *n = &queue[0]; const void *big = lv_font_montserrat_22, *little = lv_font_montserrat_16; int w = wide(n->text, big), w2 = *n->small ? wide(n->small, little) : 0;
-      if (w > W - 140) { big = lv_font_montserrat_18; w = wide(n->text, big); }
-      if (w2 > w) w = w2;
-      if (w > W - 100) w = W - 100;
-      t.h = *n->small ? 62 : 46; w += 74; t.box = plain(lv_disp_get_layer_top(NULL), (W - w) / 2, -t.h, w, t.h, 23, 205);
-      t.pic = picture(t.box, n->pic, 15, (t.h - 28) / 2); t.a = words(t.box, n->text, big, 0xffffffff, 54, *n->small ? 8 : 10); if (*n->small) t.b = words(t.box, n->small, little, 0xffc8ccd6, 54, 34);
-      t.since = now; t.leaving = 0; t.y = -t.h;
-   }
+   if (!t.box && queued && !card_box) message_make();
    if (t.box)
    {
-      uint32_t age = now - t.since, stay = queued > 2 ? STAY_MS / 2 : STAY_MS; int y = 16; float k;
+      uint32_t age, stay = STAY; int y = 16; float k;
+      if (renew) { renew = 0; lv_obj_del(t.box); t.box = NULL; message_make(); lv_obj_set_y(t.box, t.y = 16); t.since = now - SLIDE_MS; }
+      age = now - t.since;
       if (age < SLIDE_MS) { k = 1 - (float)age / SLIDE_MS; y = 16 - (int)((t.h + 16) * k * k); }
       else if (age > SLIDE_MS + stay) { k = (float)(age - SLIDE_MS - stay) / SLIDE_MS; y = 16 - (int)((t.h + 16) * k * k); if (k >= 1) { lv_obj_del(t.box); t.box = NULL; memmove(queue, queue + 1, --queued * sizeof(note_t)); return; } }
       if (y != t.y) lv_obj_set_y(t.box, t.y = y);
@@ -344,7 +377,7 @@ static void shot_take(void)
       if (!ioctl(f, FBIOGET_VSCREENINFO, &v) && !ioctl(f, FBIOGET_FSCREENINFO, &x) && (v.bits_per_pixel == 16 || v.bits_per_pixel == 32) && v.xres && v.yres && v.xres <= 1920 && v.yres <= 1920)
       {
          size = (size_t)v.xres * v.yres * (v.bits_per_pixel / 8); at = (size_t)v.yoffset * v.xres_virtual * (v.bits_per_pixel / 8);
-         if (v.xres == v.xres_virtual && at + size <= x.smem_len && (m = mmap(NULL, x.smem_len, PROT_READ, MAP_SHARED, f, 0)) != MAP_FAILED) { if ((copy = malloc(size))) memcpy(copy, m + at, size); munmap(m, x.smem_len); }
+         if (v.xres == v.xres_virtual && at + size <= x.smem_len && (m = mmap(NULL, x.smem_len, PROT_READ, MAP_SHARED, f, 0)) != MAP_FAILED) { if ((copy = malloc(size))) { size_t i, n; if (!turned) memcpy(copy, m + at, size); else if (v.bits_per_pixel == 32) for (n = size / 4, i = 0; i < n; i++) ((uint32_t *)copy)[i] = ((uint32_t *)(m + at))[n - 1 - i]; else for (n = size / 2, i = 0; i < n; i++) ((uint16_t *)copy)[i] = ((uint16_t *)(m + at))[n - 1 - i]; } munmap(m, x.smem_len); }
       }
       close(f);
    }
@@ -363,12 +396,15 @@ static void shot_keep(void)
 #define RECS "/mnt/sdcard/retroarch/recordings/"
 #define REC_ON "/tmp/rec.on"
 static struct { int pid, menu, again, ending; uint32_t since, next, away; obj *dot; } rec;
+static sf_see_t *see;      /* for the recorder, see see_tell */
 static int shots;
 static void rec_start(int quiet)
 {
    char name[500]; int pid, i; FILE *h; if (rec.pid || card.gone) return;
    if (film_on()) { toast("camera", "Not during a film", "The film is not in the screen's memory"); return; }
    mkdir(RECS, 0777); shot_name(name, sizeof(name), RECS, "avi");
+   if (!see) { int d = open(SF_SEE_FILE, O_RDWR | O_CREAT | O_CLOEXEC, 0666); if (d >= 0 && !ftruncate(d, sizeof(*see))) { see = mmap(NULL, sizeof(*see), PROT_READ | PROT_WRITE, MAP_SHARED, d, 0); if (see == MAP_FAILED) see = NULL; } if (d >= 0) close(d); }
+   if (see) { see->n = 0; see->turned = turned; see->mark = SF_SEE_MARK; }
    if (!(pid = fork()))
    {
       int d = open("/tmp/osd.log", O_WRONLY | O_CREAT | O_APPEND, 0666); if (d >= 0) dup2(d, 2); for (i = 3; i < 256; i++) close(i); setenv("LD_LIBRARY_PATH", "/lib:/usr/lib", 1);
@@ -482,6 +518,12 @@ static void song_order(int kind, int by)      /* 2: L1, 3: R1 */
    if (by < 0) { m->cmd = MC_QUIT; if (!asleep) toast("note", "Music stopped", l); }
    else { m->on = !m->on; if (!asleep && !m->page) toast("note", m->on ? "Music on" : "Music paused", l); }
 }
+/* L1 and then R1 quickly: "Music paused" was sent before the player had the next song, so its name comes later */
+static void song_name(void)
+{
+   static uint32_t next; sf_music_t *m; int i; char l[90]; if (!queued || (int32_t)(now - next) < 0) return; next = now + 100;
+   for (i = 0; i < queued; i++) if (!strcmp(queue[i].text, "Music paused") || !strcmp(queue[i].text, "Music on")) { if (!(m = music_there()) || !m->title[0]) return; snprintf(l, sizeof(l), "%s", simple(m->title)); if (!strcmp(l, queue[i].small)) return; snprintf(queue[i].small, sizeof(queue[i].small), "%s", l); if (!i && t.box) renew = 1; return; }
+}
 static void tune_watch(void)
 {
    static int kind, had; static uint32_t down_at; uint32_t b = joy ? *joy & 0xf00 : 0; sf_music_t *m; int k = card.gone ? 0 : l2_down() ? 1 : (b == 0x400 || b == 0x800) && music_there() ? b == 0x400 ? 2 : 3 : 0, by;
@@ -517,9 +559,10 @@ static void clock_watch(void)
 static void battery_place(void)
 {
    static obj *had; static int hidden; obj *o = BATTERY_ICON; if (!lv_obj_is_valid(o)) { had = NULL; return; }
-   if (o == had && hidden == in_menu) return;
-   if (in_menu) lv_obj_add_flag(o, 1); else lv_obj_clear_flag(o, 1);
-   had = o; hidden = in_menu;
+   int hide = in_menu || (layer_on && bat.percent >= 0 && bat.percent <= 10 && !FILLING && now / 1000 & 1);      /* nearly empty: cubevol flashes it by switching the whole layer, which stays on under a message or the red dot. Then the icon itself has to go on and off */
+   if (o == had && hidden == hide) return;
+   if (hide) lv_obj_add_flag(o, 1); else lv_obj_clear_flag(o, 1);
+   had = o; hidden = hide;
 }
 
 /* ---- headphones: only say so when it changes */
@@ -537,6 +580,7 @@ static void order(char *l)
 {
    char *a = strchr(l, ' '); if (a) *a++ = 0; else a = "";
    if (!strcmp(l, "toast")) { char *b = strchr(a, '|'), *c = NULL; if (b) { *b++ = 0; if ((c = strchr(b, '|'))) *c++ = 0; if (*b) toast(a, b, c); } }
+   else if (!strcmp(l, "hush")) hush(a);
    else if (!strcmp(l, "light") && isdigit((unsigned char)*a)) light_set(&light_want, atoi(a));
    else if (!strcmp(l, "cap") && isdigit((unsigned char)*a)) light_set(&light_cap, atoi(a));
    else if (!strcmp(l, "low"))
@@ -549,6 +593,7 @@ static void order(char *l)
    else if (!strcmp(l, "sleep")) asleep = atoi(a);
    else if (!strcmp(l, "menu")) { in_menu = atoi(a); dim = asleep = busy = 0; if (!in_menu) busy_ask(); }
    else if (!strcmp(l, "guess")) guess = atoi(a);
+   else if (!strcmp(l, "turn")) turn_to(atoi(a) != 0);
    else if (!strcmp(l, "rec")) { if (!strcmp(a, "on")) { if (rec.pid && rec.ending) rec.again = 1; else rec_start(0); } else rec_stop(0); }      /* RetroArch may stop and go on at once, when a game changes its screen */
 }
 static void orders(void)
@@ -578,13 +623,33 @@ static void begin(void)
    if (stat("/tmp/osd", &s) || !S_ISFIFO(s.st_mode)) { unlink("/tmp/osd"); mkfifo("/tmp/osd", 0666); }
    pipe_fd = open("/tmp/osd", O_RDWR | O_NONBLOCK | O_CLOEXEC);
    { FILE *h = fopen(REC_ON, "r"); int p = 0; if (h) { if (fscanf(h, "%d", &p) == 1 && p > 1) kill(p, SIGTERM); fclose(h); unlink(REC_ON); } }      /* left over from before a crash */
-   note("ready"); ready = 1;
+   note("ready"); ready = 1; { FILE *h = fopen(SF_TURNED, "r"); if (h) { if (fgetc(h) == '1') turn_to(1); fclose(h); } }      /* started again after a crash */
 }
 static void layer(void)      /* cubevol hides the layer when its own icons are gone, so ours have to keep it up */
 {
    int want = t.box || card_box || queued || rec.dot || tune.box;
+   if (turn_at) { if (now - turn_at < 200) return; turn_at = 0; layer_on = 0; LAYER_KNOWN = lv_obj_is_valid(BATTERY_ICON) || lv_obj_is_valid(LIGHT_BAR); LAYER_SWITCH(LAYER_KNOWN); }      /* drawn again by now: on only if something is to be seen (1 = cubevol has it on for its own icons) */
    if (want) { if (!layer_on || LAYER_KNOWN) { LAYER_SWITCH(1); LAYER_KNOWN = 0; layer_on = 1; } }
    else if (layer_on) { layer_on = 0; if (!LAYER_KNOWN) LAYER_SWITCH(0); }
+}
+/* ---- for the recorder: the places where something stands on this layer */
+static void see_find(obj *of, sf_see_t *n, int deep)
+{
+   uint32_t i, k = lv_obj_get_child_cnt(of);
+   for (i = 0; i < k && n->n < 8; i++)
+   {
+      obj *o = lv_obj_get_child(of, i); area a; int x, y, r, b; if (!o || lv_obj_has_flag(o, 1)) continue;
+      lv_obj_get_coords(o, &a); x = a.x1 < 0 ? 0 : a.x1; y = a.y1 < 0 ? 0 : a.y1; r = a.x2 >= W ? W : a.x2 + 1; b = a.y2 >= H ? H : a.y2 + 1; if (r <= x || b <= y) continue;
+      if ((r - x) * (b - y) > W * H / 2 && deep < 3 && o != card_box) { see_find(o, n, deep + 1); continue; }      /* only holds others */
+      if (o == rec.dot) n->dot = 1; n->at[n->n].x = x; n->at[n->n].y = y; n->at[n->n].w = r - x; n->at[n->n++].h = b - y;
+   }
+}
+static void see_tell(void)
+{
+   sf_see_t n; if (!see) return;
+   memset(&n, 0, sizeof(n)); if (rec.pid && !asleep) { see_find(lv_disp_get_scr_act(NULL), &n, 0); see_find(lv_disp_get_layer_top(NULL), &n, 0); see_find(lv_disp_get_layer_sys(NULL), &n, 0); }
+   if (n.n == see->n && n.dot == see->dot && turned == see->turned && !memcmp(n.at, see->at, sizeof(n.at))) return;
+   see->turn++; memcpy(see->at, n.at, sizeof(n.at)); see->dot = n.dot; see->turned = turned; see->n = n.n;
 }
 uint32_t lv_timer_handler(void)
 {
@@ -594,9 +659,10 @@ uint32_t lv_timer_handler(void)
    {
       now = clock_ms(); if (!healthy) healthy = now | 1; else if (healthy != 1 && now - healthy > 60000) { if (truncate("/tmp/osd.starts", 0)) {} healthy = 1; }
       if (joy && *joy & 0xffff && dim) dim = 0;
-      orders(); card_watch(); battery_watch(); phones_watch(); light_keep(); light_watch(); joy_find(); shot_watch(); rec_watch(); tune_watch(); messages(); clock_watch(); battery_place(); report(); layer();
+      orders(); card_watch(); battery_watch(); phones_watch(); light_keep(); light_watch(); joy_find(); shot_watch(); rec_watch(); tune_watch(); song_name(); messages(); clock_watch(); battery_place(); report(); layer();
    }
    if (ready > 0 && asleep && !card.gone && !t.box) usleep(60000);      /* the screen is off: a button may take a moment longer to be noticed */
+   if (ready > 0) { uint32_t wait = next(); see_tell(); return wait; }
    return next();
 }
 __attribute__((constructor)) static void loaded(void) { unsetenv("LD_PRELOAD"); }

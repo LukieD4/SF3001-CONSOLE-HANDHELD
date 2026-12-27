@@ -124,6 +124,25 @@ static uint16_t *sf3000_page(sf3000_video_t *vid)
          + (size_t)vid->page * vid->fix.line_length * vid->fb_h);
 }
 
+/* The console held the other way up: our menu says so in /tmp/turn (Video Settings > Orientation) */
+bool sf3000_turned(void)
+{
+   FILE *in = fopen("/tmp/turn", "r");
+   bool on  = in && fgetc(in) == '1';
+   if (in)
+      fclose(in);
+   return on;
+}
+
+/* 90 as usual, 270 the other way up; SF3000_ROTATE is for tests */
+static int sf3000_which_way(void)
+{
+   const char *rotate = getenv("SF3000_ROTATE");
+   if (rotate && (atoi(rotate) == 0 || atoi(rotate) == 270))
+      return atoi(rotate);
+   return sf3000_turned() ? 270 : 90;
+}
+
 /* Time repeated reads: is this memory kept in the processor's cache? */
 static unsigned sf3000_read_time(const volatile uint32_t *mem)
 {
@@ -271,8 +290,91 @@ static bool sf3000_setup_fb(sf3000_video_t *vid)
       RARCH_LOG("[SF3000] Screen memory is %s (read test %u us, normal memory %u us).\n",
             vid->fb_cached ? "cached" : "not cached", screen, normal);
    }
-   memset(vid->fb, 0, vid->fix.smem_len);
+   /* The menu's last picture stays until there is something to show */
+   if (unlink("/tmp/wave") != 0 || vid->pages != 3)
+      memset(vid->fb, 0, vid->fix.smem_len);
    ioctl(vid->fd, FBIOBLANK, FB_BLANK_UNBLANK);
+   return true;
+}
+
+/* The menu left its bare background in memory: it is put on the screen
+ * for the time between the game and the menu (screen_stay in ui.h) */
+static bool sf3000_plate(sf3000_video_t *vid)
+{
+   char note[64];
+   size_t got = 0, size = SF3000_W * SF3000_H * 2;
+   FILE *in   = NULL, *out;
+
+   if (     vid->pages != 3 || vid->bpp != 2
+         || vid->stride != SF3000_H || vid->rotate == 0
+         || !(in = fopen("/tmp/plate.raw", "r")))
+      return false;
+   got = fread(vid->fb, 1, size, in);
+   fclose(in);
+   if (got != size)
+      return false;
+   memcpy(vid->fb + size,     vid->fb, size);
+   memcpy(vid->fb + size * 2, vid->fb, size);
+#if defined(__mips__)
+   cacheflush((char*)vid->fb, size * 3, DCACHE);
+#endif
+   if ((in = fopen("/tmp/plate.at", "r")))
+   {
+      if (fgets(note, sizeof(note), in) && (out = fopen("/tmp/wave", "w")))
+      {
+         fputs(note, out);
+         fclose(out);
+      }
+      fclose(in);
+   }
+   return true;
+}
+
+int sf3000_ending; /* set when RetroArch is on its way out */
+
+/* The screen goes back as it was found: full size, 16-bit colour, with
+ * the menu's background or black */
+static void sf3000_let_go(sf3000_video_t *vid, bool plate)
+{
+   if (vid->fb && (vid->lw != SF3000_W || vid->lh != SF3000_H || vid->bpp != 2))
+      sf3000_set_mode(vid, SF3000_W, SF3000_H, 2);
+   if (vid->fb)
+   {
+      if (!plate || !sf3000_plate(vid))
+         memset(vid->fb, 0, vid->fix.smem_len);
+      munmap(vid->fb, vid->fix.smem_len);
+      vid->fb = NULL;
+   }
+   if (vid->fd >= 0)
+   {
+      if (vid->have_saved_var)
+         ioctl(vid->fd, FBIOPUT_VSCREENINFO, &vid->saved_var);
+      close(vid->fd);
+      vid->fd = -1;
+   }
+}
+
+static sf3000_video_t *sf3000_live;
+
+/* While a game is set aside, the console's menu has the screen (sf3000_joypad.c) */
+void sf3000_video_rest(void)
+{
+   if (sf3000_live)
+      sf3000_let_go(sf3000_live, true);
+}
+
+bool sf3000_video_wake(void)
+{
+   sf3000_video_t *vid = sf3000_live;
+   if (!vid)
+      return true;
+   vid->rotate = sf3000_which_way(); /* it may have been changed meanwhile */
+   if (!sf3000_setup_fb(vid))
+      return false;
+   vid->should_resize = true; /* size, colours and maps are worked out again */
+   vid->last_flip     = 0;
+   vid->speed.since   = 0;
+   memset(vid->text_w, 0, sizeof(vid->text_w));
    return true;
 }
 
@@ -282,20 +384,9 @@ static void sf3000_free(void *data)
    if (!vid)
       return;
    prof_stop();
-   /* Leave the display as it was found: full size, 16-bit colour */
-   if (vid->fb && (vid->lw != SF3000_W || vid->lh != SF3000_H || vid->bpp != 2))
-      sf3000_set_mode(vid, SF3000_W, SF3000_H, 2);
-   if (vid->fb)
-   {
-      memset(vid->fb, 0, vid->fix.smem_len);
-      munmap(vid->fb, vid->fix.smem_len);
-   }
-   if (vid->fd >= 0)
-   {
-      if (vid->have_saved_var)
-         ioctl(vid->fd, FBIOPUT_VSCREENINFO, &vid->saved_var);
-      close(vid->fd);
-   }
+   if (sf3000_live == vid)
+      sf3000_live = NULL;
+   sf3000_let_go(vid, sf3000_ending != 0);
    if (vid->font)
       bitmapfont_free_lut(vid->font);
    free(vid);
@@ -305,16 +396,13 @@ static void *sf3000_init(const video_info_t *video,
       input_driver_t **input, void **input_data)
 {
    settings_t *settings = config_get_ptr();
-   const char *rotate   = getenv("SF3000_ROTATE");
    sf3000_video_t *vid  = (sf3000_video_t*)calloc(1, sizeof(*vid));
 
    if (!vid)
       return NULL;
 
    vid->fd     = -1;
-   vid->rotate = 90;
-   if (rotate && (atoi(rotate) == 0 || atoi(rotate) == 270))
-      vid->rotate = atoi(rotate);
+   vid->rotate = sf3000_which_way();
 
    if (!sf3000_setup_fb(vid))
       goto error;
@@ -345,6 +433,7 @@ static void *sf3000_init(const video_info_t *video,
       *input_data = in;
    }
    prof_start();
+   sf3000_live = vid;
    return vid;
 
 error:
@@ -712,7 +801,7 @@ static bool sf3000_frame(void *data, const void *frame,
    uint16_t *page;
    retro_time_t start;
 
-   if (!vid)
+   if (!vid || !vid->fb)
       return true;
    sf3000_speed_report(vid);
 

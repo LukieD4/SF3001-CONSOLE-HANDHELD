@@ -46,13 +46,16 @@ static void place_set(const char *path, double v, const char *extra)      /* v <
    save_file("places.txt", b); free(b);
 }
 /* ---- parts of the picture */
-static void scene(float dark) { set_light(dark); backdrop(5200, 1, .55f); if (plate) memcpy(plate, fb.px, W * H * 2); set_light(1); }
+/* The background of the menu stays while a program opens and closes: see screen_stay in ui.h */
+static void scene(float dark) { set_light(dark); backdrop(wave_at, 1, .55f); if (plate) memcpy(plate, fb.px, W * H * 2); set_light(1); }
 static void scene_put(void) { memcpy(fb.px, plate, W * H * 2); }
 static void help(const char *s) { shade = .6f; text(FONT_SMALL, s, W - 24 - width(FONT_SMALL, s), H - 32, .6f, 0); shade = 0; }
 static void heading(int icon, const char *a, const char *b) { stamp(icon + 1, 24, 12, 1); text(FONT_MID, a, 76, 20, 1, 360); if (b && *b) text(FONT_SMALL, b, 76 + width(FONT_MID, a) + 16, 24, .6f, 300); }
 static const char *clocked(double s, char *b) { int t = s < 0 ? 0 : (int)s; if (t >= 3600) sprintf(b, "%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60); else sprintf(b, "%d:%02d", t / 60, t % 60); return b; }
 static void bar(int x, int y, int w, double part) { int k = (int)(w * clampf((float)part, 0, 1)); fill(x, y, w, 6, 3, .28f, WHITE_INK); if (k > 5) fill(x, y, k, 6, 3, 1, WHITE_INK); fill(x + k - 7, y - 4, 14, 14, 7, 1, WHITE_INK); }
-static void wait_say(const char *s) { scene_put(); middle(FONT_MID, s, H / 2 - 14, .8f); screen_show(); }
+static void wait_say(const char *s) { scene_put(); middle(FONT_MID, s, H / 2 - 14, .8f); screen_show(); screen_fade(); }
+static void wait_open(const char *name) { int w; text_raw++; w = width(FONT_BIG, name); if (w > W - 80) w = W - 80; scene_put(); text(FONT_BIG, name, (W - w) / 2, H / 2 - 16, .9f, W - 80); text_raw--; middle(FONT_SMALL, "Opening...", H / 2 + 28, .6f); screen_show(); screen_fade(); }      /* the name stands where the menu left it */
+static void scene_end(void) { if (!plate) return; screen_fade(); scene_put(); screen_show(); screen_stay(wave_at, wave_light); }
 
 #include "img.c"
 static int avi_still(const char *path, pic_t *p, double *length);
@@ -80,18 +83,17 @@ int main(int argc, char **argv)
    kind[strcspn(kind, "\r\n")] = 0; fclose(h);
    if (getenv("FRONT_FILM")) film_ms = atoi(getenv("FRONT_FILM"));
    signal(SIGTERM, on_signal); signal(SIGINT, on_signal); signal(SIGHUP, on_signal);
-   if ((h = fopen(MINE "settings.txt", "r"))) { while (fgets(note, sizeof(note), h)) { note[strcspn(note, "\r\n")] = 0; if (!strncmp(note, "sound=", 6)) set_sound = note[6] != '0'; if (!strncmp(note, "theme=", 6)) for (i = 0; i < THEMES; i++) if (!strcmp(note + 6, themes[i].name)) set_theme = i; } fclose(h); }
-   clock_guess = access("/tmp/clock_ok", F_OK) != 0; tables(); fprintf(stderr, "[media] %s: %s\n", kind, path);
-   if (!screen_open() || !(plate = malloc(W * H * 2))) { fprintf(stderr, "[media] no screen: %s\n", strerror(errno)); return 1; }
+   if ((h = fopen(MINE "settings.txt", "r"))) { while (fgets(note, sizeof(note), h)) { note[strcspn(note, "\r\n")] = 0; if (!strncmp(note, "lang=", 5)) lang_use(lang_find(note + 5)); if (!strncmp(note, "sound=", 6)) set_sound = note[6] != '0'; if (!strncmp(note, "theme=", 6)) for (i = 0; i < THEMES; i++) if (!strcmp(note + 6, themes[i].name)) set_theme = i; } fclose(h); }
+   clock_guess = access("/tmp/clock_ok", F_OK) != 0; tables(); lang_letters(); fprintf(stderr, "[media] %s: %s\n", kind, path);
+   turned_read(); turn_copy = 1; if (!screen_open() || !(plate = malloc(W * H * 2))) { fprintf(stderr, "[media] no screen: %s\n", strerror(errno)); return 1; }
    tell("menu 1"); osd_read(); lock_load(); if (!kind_find(kind)) return 1;
    files_of(&list, kind_find(kind)); for (i = 0; i < list.n; i++) if (!strcmp(list.f[i].path, path)) at_file = i;
-   if (!list.n) return 3;
-   scene(.75f); music_there();
+   scene(wave_light = wave_on ? wave_light : .75f); screen_fade(); if (!list.n) { scene_end(); return 3; } music_there();
    if (!strcmp(kind, "shots") || !strcmp(kind, "photos") || !strcmp(kind, "recs")) { sound_open(); code = album(kind); }
    else if (!strcmp(kind, "music")) { sound_open(); code = music(path); }
    else if (!strcmp(kind, "movie")) code = movie(path);
    else if (!strcmp(kind, "book")) { if (mus && mus->pid) sound_open(); code = book(path); }
    else code = 1;
-   if (dimmed) tell("dim 0");
+   scene_end(); if (dimmed) tell("dim 0");
    tell("menu 0"); sound_close(); fprintf(stderr, "[media] leaving with %d\n", code); return code;
 }

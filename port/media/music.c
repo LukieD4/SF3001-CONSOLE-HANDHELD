@@ -12,9 +12,10 @@ static void bars_of_sound(float *now)      /* how strong each pitch range is in 
       v = !mus->on ? 0 : clampf((10 * log10f(m + 1e-6f) + 14 + i * .5f) / 46, 0, 1); now[i] = v > now[i] ? now[i] + (v - now[i]) * .7f : now[i] * .86f;
    }
 }
-static void cover_find(const char *path, pic_t *art)      /* from the song itself, or a picture next to it */
+static void cover_find(const char *path, pic_t *art)      /* "Song.jpg" next to "Song.mp3" (small, made by the PC app), then the one inside the song, then the one of its folder */
 {
-   static dec_t d; static const char *const n[] = { "cover.jpg", "folder.jpg", "Cover.jpg", "Folder.jpg", "cover.png", "front.jpg", "AlbumArt.jpg" }; char p[900]; unsigned i; const char *s = strrchr(path, '/'); pic_free(art);
+   static dec_t d; static const char *const n[] = { "cover.jpg", "folder.jpg", "Cover.jpg", "Folder.jpg", "cover.png", "front.jpg", "AlbumArt.jpg" }; char p[900]; unsigned i; const char *s = strrchr(path, '/'), *e = strrchr(path, '.'); pic_free(art);
+   if (s && e > s) { snprintf(p, sizeof(p), "%.*s.jpg", (int)(e - path), path); if (!access(p, R_OK) && pic_open(art, p, 90000, 0)) return; }
    if (dec_open(&d, path)) { *art = d.art; memset(&d.art, 0, sizeof(d.art)); dec_close(&d); }
    for (i = 0; s && i < sizeof(n) / sizeof(*n) && !art->px; i++) { snprintf(p, sizeof(p), "%.*s/%s", (int)(s - path), path, n[i]); if (!access(p, R_OK)) pic_open(art, p, 90000, 0); }
 }
@@ -53,9 +54,9 @@ static int music(const char *path)      /* a song, "*" = all in any order, "=" =
       quiet = osd.low || dimmed; if (!fresh && t - drawn < (quiet || !mus->on ? 480u : 45u) && !k) { usleep(12000); continue; }
       if (fresh)
       {
-         int ax = 48, ay = 84, as = 270, tx = 356; fresh = 0; scene_put(); { char n[40]; snprintf(n, sizeof(n), "%d of %d", mus->index + 1, mus->count); heading(ICON_NOTE, "Music", n); }
+         int ax = 48, ay = 84, as = 270, tx = 356; fresh = 0; scene_put(); { char n[40]; snprintf(n, sizeof(n), T("%d of %d"), mus->index + 1, mus->count); heading(ICON_NOTE, "Music", n); }
          if (art.px) pic_cover(&art, ax, ay, as, as, 1); else { fill(ax, ay, as, as, 18, .22f, WHITE_INK); stamp(HALO, ax + as / 2 - 90, ay + as / 2 - 90, .35f); stamp(ICON_NOTE, ax + as / 2 - 36, ay + as / 2 - 36, .9f); }
-         text(FONT_BIG, mus->title, tx, 84, 1, W - tx - 40); text(FONT_MID, mus->artist, tx, 124, .85f, W - tx - 40); text(FONT_SMALL, mus->album, tx, 156, .65f, W - tx - 40);
+         text_raw++; text(FONT_BIG, mus->title, tx, 84, 1, W - tx - 40); text(FONT_MID, mus->artist, tx, 124, .85f, W - tx - 40); text(FONT_SMALL, mus->album, tx, 156, .65f, W - tx - 40); text_raw--;
          help("A  Pause    L1 / R1  Song    Left / Right  Time    Y  Shuffle    X  Repeat    Select  Screen off    B  Back");
          memcpy(still, fb.px, W * H * 2);
       }
@@ -63,7 +64,7 @@ static int music(const char *path)      /* a song, "*" = all in any order, "=" =
       drawn = t; corner(1); if (!quiet) bars_of_sound(tall);
       for (i = 0; i < BARS; i++) { int h = quiet ? 3 : 3 + (int)(96 * tall[i]); fill(356 + i * 16, 296 - h, 11, h, 2, .85f, WHITE_INK); }
       clocked(pos, c1); clocked(len, c2); if (len > 0) { bar(356, 322, 448, pos / len); text(FONT_SMALL, c2, 804 - width(FONT_SMALL, c2), 340, .8f, 0); } text(FONT_SMALL, c1, 356, 340, .8f, 0);
-      snprintf(l, sizeof(l), "%s%s%s", !mus->on ? "Paused" : "", mus->shuffle ? !mus->on ? "   Shuffle" : "Shuffle" : "", mus->repeat == 1 ? "   Repeat all" : mus->repeat == 2 ? "   Repeat this" : ""); text(FONT_SMALL, trim(l), 356 + (448 - width(FONT_SMALL, trim(l))) / 2, 340, .8f, 0);
+      snprintf(l, sizeof(l), "%s%s%s%s%s", !mus->on ? T("Paused") : "", mus->shuffle ? "   " : "", mus->shuffle ? T("Shuffle") : "", mus->repeat ? "   " : "", mus->repeat == 1 ? T("Repeat all") : mus->repeat == 2 ? T("Repeat this") : ""); text(FONT_SMALL, trim(l), 356 + (448 - width(FONT_SMALL, trim(l))) / 2, 340, .8f, 0);
       screen_show();
    }
    mus->page = 0; if (asleep) { ioctl(fb.fd, FBIOBLANK, FB_BLANK_UNBLANK); tell("sleep 0"); }

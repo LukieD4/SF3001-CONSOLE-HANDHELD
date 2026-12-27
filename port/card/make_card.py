@@ -9,11 +9,12 @@ def put(src, dst): dst.parent.mkdir(parents=True, exist_ok=True); shutil.copyfil
 put('build/retroarch', R / 'retroarch'); put('port/launcher/start.sh', R / 'start.sh')
 put('build/cores/pcsx_rearmed_libretro.so', R / 'cores/pcsx_rearmed_libretro.so')
 put('port/card/pcsx_rearmed_libretro.info', R / 'info/pcsx_rearmed_libretro.info')
+if (W / 'build/cores4/pcsx4all_libretro.so').exists(): put('build/cores4/pcsx4all_libretro.so', R / 'cores/pcsx4all_libretro.so'); put('port/psx4all/pcsx4all_libretro.info', R / 'info/pcsx4all_libretro.info')      # the second PlayStation emulator, on trial
 put('build/cores/sf3000_colour_libretro.so', R / 'cores/sf3000_colour_libretro.so'); put('port/colour/sf3000_colour_libretro.info', R / 'info/sf3000_colour_libretro.info')
 for n in ('16-bit', '32-bit'): (R / 'test' / (n + '.colour')).write_bytes(b'colour test\n')
 put('port/config/PCSX-ReARMed/PCSX-ReARMed.opt', R / 'config/PCSX-ReARMed/PCSX-ReARMed.opt')
 for f in ('cubedisc.cue', 'cubedisc.bin'): put('build/' + f, R / 'test' / f)
-put('build/front/front', R / 'menu/front'); put('port/front/systems.txt', R / 'menu/systems.txt'); put('port/front/Vera-licence.txt', R / 'menu/Vera-licence.txt')
+put('build/front/front', R / 'menu/front'); put('port/front/systems.txt', R / 'menu/systems.txt'); put('build/lang.txt', R / 'menu/lang.txt'); put('port/front/Vera-licence.txt', R / 'menu/Vera-licence.txt')
 put('build/media/media', R / 'menu/media'); put('build/record/record', R / 'menu/record'); [put(f'port/media/fonts/{f.name}', R / 'menu/fonts' / f.name) for f in (W / 'port/media/fonts').iterdir()]
 cfg = (W / 'port/retroarch.cfg').read_text() + '# First tests: show the speed on screen\nfps_show = "true"\n'
 (R / 'retroarch.cfg').write_text(cfg, newline='\n'); (R / 'boot/retroarch.vt3').write_bytes(b'RetroArch\n')
