@@ -49,6 +49,13 @@ wstring errorText(DWORD code)
     wstring s = m ? m : L"an unknown problem"; LocalFree(m); while (!s.empty() && (s.back() == L'\n' || s.back() == L'\r' || s.back() == L'.' || s.back() == L' ')) s.pop_back(); return s;
 }
 
+static wstring swapIn(const wstring &f, const std::string &s)      // the whole new file or the old one, never half of one
+{
+    wstring n = fs::path(f).replace_extension(L".new").wstring(); HANDLE o = CreateFileW(n.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_FLAG_WRITE_THROUGH, nullptr); if (o == INVALID_HANDLE_VALUE) return errorText(GetLastError());
+    DWORD w = 0; bool ok = WriteFile(o, s.data(), (DWORD)s.size(), &w, nullptr) && w == s.size(); DWORD e = ok ? 0 : GetLastError(); CloseHandle(o);
+    if (ok && !MoveFileExW(n.c_str(), f.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) { ok = false; e = GetLastError(); } if (!ok) DeleteFileW(n.c_str()); return ok ? L"" : errorText(e);
+}
+
 // ---- the card
 bool folderCards = false;
 static bool isFile(const wstring &p) { DWORD a = GetFileAttributesW(p.c_str()); return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY); }
@@ -69,13 +76,31 @@ wstring findCard(const wstring &wanted)
     return L"";
 }
 DWORD cardSerial(const wstring &root) { DWORD n = 0; SetThreadErrorMode(SEM_FAILCRITICALERRORS, nullptr); return root.size() == 3 && GetVolumeInformationW(root.c_str(), nullptr, 0, &n, nullptr, nullptr, nullptr, 0) ? n : 0; }
+static wstring ageText(const std::string &menu, const wstring &root);
 CardInfo readCard(const wstring &root)
 {
-    CardInfo c; c.root = root; c.lock = isFile(root + L"retroarch\\menu\\lock.txt"); ULARGE_INTEGER a, t; if (GetDiskFreeSpaceExW(root.c_str(), &a, &t, nullptr)) { c.free = a.QuadPart; c.total = t.QuadPart; }
+    CardInfo c; c.root = root; auto menu = menuFile(root); c.flags = menu.find("flags.txt") != std::string::npos; c.lock = isFile(root + L"retroarch\\menu\\lock.txt"); c.age = ageText(menu, root); ULARGE_INTEGER a, t; if (GetDiskFreeSpaceExW(root.c_str(), &a, &t, nullptr)) { c.free = a.QuadPart; c.total = t.QuadPart; }
     std::ifstream f(fs::path(root) / L"retroarch\\menu\\settings.txt"); std::string l;
     while (std::getline(f, l)) { if (!l.empty() && l.back() == '\r') l.pop_back(); if (l.starts_with("theme=")) c.theme = wstring(l.begin() + 6, l.end()); if (l.starts_with("sound=")) c.sound = l[6] != '0'; }
     return c;
 }
+// ---- who may open what: menu/flags.txt, "LEVEL TAB PATH", read by the console's port/front/age.h
+struct Less { bool operator()(const wstring &a, const wstring &b) const { return _wcsicmp(a.c_str(), b.c_str()) < 0; } }; typedef std::map<wstring, int, Less> Flags;      // paths as from the top of the card
+static std::mutex flagLock; static wstring flagFile(const wstring &root) { return root + L"retroarch\\menu\\flags.txt"; }
+static wstring readFlags(const wstring &root, Flags &m)
+{
+    std::ifstream f(fs::path(flagFile(root)), std::ios::binary); if (!f) return isFile(flagFile(root)) ? L"flags.txt on it cannot be read" : L""; std::string l;
+    while (std::getline(f, l)) { if (!l.empty() && l.back() == '\r') l.pop_back(); if (l.size() < 3 || l[0] < '0' || l[0] > '2' || l[1] != '\t') continue; int n = MultiByteToWideChar(CP_UTF8, 0, l.data() + 2, (int)l.size() - 2, nullptr, 0); wstring w(n, 0); MultiByteToWideChar(CP_UTF8, 0, l.data() + 2, (int)l.size() - 2, w.data(), n); m[w] = l[0] - '0'; }
+    return f.bad() ? L"flags.txt on it cannot be read" : L"";
+}
+static wstring writeMarks(const wstring &root, const Marks &marks, bool tidy)      // tidy: forget files that are gone
+{
+    std::lock_guard g(flagLock); Flags m; if (wstring why = readFlags(root, m); !why.empty()) return why; const Flags was = m;
+    for (auto &[path, level] : marks) { wstring r = path.substr(std::min(root.size(), path.size())); for (wchar_t &c : r) if (c == L'\\') c = L'/'; m.erase(r); if (level >= 0) m[r] = level; }
+    if (tidy) std::erase_if(m, [&](auto &x) { DWORD a = GetFileAttributesW(longPath(fs::path(root + x.first).make_preferred()).c_str()); return a == INVALID_FILE_ATTRIBUTES && (GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND); });
+    if (m == was) return L""; std::string s; for (auto &[r, level] : m) s += std::to_string(level) + "\t" + utf8(r) + "\n"; return swapIn(flagFile(root), s);
+}
+wstring setMarks(const wstring &root, DWORD serial, const Marks &m) { if (wstring why = cardIsOurs(root, serial); !why.empty()) return why; return writeMarks(root, m, !progress.busy); }
 wstring folderFor(const wstring &root, Kind k)
 {
     for (auto d : kindInfo[k].dirs) if (d) { DWORD a = GetFileAttributesW((root + d).c_str()); if (a != INVALID_FILE_ATTRIBUTES && a & FILE_ATTRIBUTE_DIRECTORY) return root + d; }
@@ -95,6 +120,8 @@ vector<Entry> scanCard(const wstring &root)
 {
     vector<Entry> all;
     for (int k = 0; k < KINDS; k++) for (auto d : kindInfo[k].dirs) if (d) look(all, root + d, L"", (Kind)k, DEEP);
+    Flags m; wstring why; { std::lock_guard g(flagLock); why = readFlags(root, m); } levelsBegin(root);
+    for (auto &e : all) { wstring r = e.path.substr(root.size()); for (wchar_t &c : r) if (c == L'\\') c = L'/'; auto f = m.find(r); e.own = levelOwn(root, e.path); e.level = f != m.end() ? f->second : e.own; }
     std::sort(all.begin(), all.end(), [](const Entry &a, const Entry &b) {
         bool pa = kindInfo[a.kind].section == ALBUM, pb = kindInfo[b.kind].section == ALBUM; if (pa != pb) return pa; if (!pa && a.kind != b.kind) return a.kind < b.kind;
         if (pa && a.time != b.time) return a.time > b.time; return StrCmpLogicalW(a.path.c_str(), b.path.c_str()) < 0; });
@@ -174,12 +201,14 @@ bool freeEnough(const wstring &dir, unsigned long long need, wstring &why)
     why = L"This needs " + sizeText(need) + L", and only " + sizeText(a.QuadPart > spare ? a.QuadPart - spare : 0) + L" is free."; return false;
 }
 wstring workFolder() { wchar_t t[MAX_PATH]; GetTempPathW(MAX_PATH, t); return wstring(t) + L"SF3001\\work-" + std::to_wstring(GetCurrentProcessId()); }
-static DWORD copyOne(const wstring &from, const wstring &dir, const wstring &stem, const wstring &ext)      // under another name until it is complete, so a half copied file never shows up in the console
+static DWORD copyOne(const wstring &from, const wstring &dir, const wstring &stem, const wstring &ext, const wstring &root, int level, wstring &why)      // under another name until it is complete, so a half copied file never shows up in the console
 {
     std::error_code e; fs::create_directories(longPath(dir), e); fs::path to; for (int n = 1; ; n++) { to = longPath(fs::path(dir) / (stem + (n == 1 ? L"" : L" (" + std::to_wstring(n) + L")") + ext)); if (!fs::exists(to, e)) break; }
     wstring part = to.wstring() + L".part"; DWORD err = 0; copySize = fs::file_size(from, e); if (e) return ERROR_FILE_NOT_FOUND;
     if (!CopyFileExW(from.c_str(), part.c_str(), onCopy, nullptr, nullptr, COPY_FILE_FAIL_IF_EXISTS)) err = GetLastError(); else if (fs::file_size(part, e) != copySize || e) err = ERROR_WRITE_FAULT;
-    else { DWORD a = GetFileAttributesW(part.c_str()); if (a != INVALID_FILE_ATTRIBUTES && a & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN)) SetFileAttributesW(part.c_str(), FILE_ATTRIBUTE_NORMAL); if (!MoveFileExW(part.c_str(), to.c_str(), MOVEFILE_WRITE_THROUGH)) err = GetLastError(); }      // fails rather than replace
+    else { DWORD a = GetFileAttributesW(part.c_str()); if (a != INVALID_FILE_ATTRIBUTES && a & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN)) SetFileAttributesW(part.c_str(), FILE_ATTRIBUTE_NORMAL);
+        if (level >= 0 && !(why = writeMarks(root, { { (fs::path(dir) / to.filename()).wstring(), level } }, false)).empty()) err = ERROR_CANCELLED;      // marked before it has its name: never on the card without
+        else if (!MoveFileExW(part.c_str(), to.c_str(), MOVEFILE_WRITE_THROUGH)) err = GetLastError(); }      // fails rather than replace
     if (err && err != ERROR_FILE_EXISTS) DeleteFileW(part.c_str()); return err;
 }
 bool startJob(Plan plan, wstring say)
@@ -204,8 +233,8 @@ bool startJob(Plan plan, wstring say)
                 else if (original) { asWas++; err.clear(); }                                                                  // could not be converted: better as it is than not at all
                 else { if (!bad++) why = err; doneBefore += size; progress.done = doneBefore; continue; }
             }
-            progress.say(L"Copying" + count + L"   " + stem + last); DWORD c = copyOne(from, i.dir, stem, last); if (from != i.from) DeleteFileW(from.c_str());
-            if (c) { if (progress.cancel) break; if (!bad++) why = errorText(c); if (c == ERROR_DISK_FULL || c == ERROR_NOT_READY || c == ERROR_WRITE_PROTECT) break; } else ok++;
+            progress.say(L"Copying" + count + L"   " + stem + last); wstring mark; DWORD c = copyOne(from, i.dir, stem, last, plan.root, plan.level, mark); if (from != i.from) DeleteFileW(from.c_str());
+            if (c) { if (progress.cancel) break; if (!bad++) why = mark.empty() ? errorText(c) : mark; if (c == ERROR_DISK_FULL || c == ERROR_NOT_READY || c == ERROR_WRITE_PROTECT) break; } else ok++;
             doneBefore += copyShare; progress.done = doneBefore;
         }
         fs::remove_all(work, e); wchar_t t[400]; swprintf(t, 400, say.c_str(), ok, ok == 1 ? L"" : L"s"); wstring r = t; int missed = (int)plan.items.size() - ok; bool single = plan.items.size() == 1;
@@ -216,13 +245,14 @@ bool startJob(Plan plan, wstring say)
         CoUninitialize(); SetThreadExecutionState(ES_CONTINUOUS); { std::lock_guard g(progress.lock); progress.result = r; progress.bad = (!progress.cancel && missed) || plan.skipped || asWas; progress.finished = true; } progress.busy = false;
     }).detach(); return true;
 }
-wstring renameEntry(const Entry &e, const wstring &name)
+wstring renameEntry(const wstring &root, const Entry &e, const wstring &name)
 {
     wstring n = name; while (!n.empty() && (n.back() == L' ' || n.back() == L'.')) n.pop_back(); while (!n.empty() && (n[0] == L' ' || n[0] == L'.')) n.erase(0, 1);
     if (n.empty()) return L"Type a name first."; if (n.find_first_of(L"<>:\"/\\|?*") != wstring::npos) return L"A name cannot contain  < > : \" / \\ | ? *"; if (n.size() > 150) return L"That name is too long.";
     fs::path from(e.path), to = from.parent_path() / (n + from.extension().wstring()); if (to == from) return L"";
     std::error_code q; if (fs::exists(to, q) && lower(to.wstring()) != lower(from.wstring())) return L"There is already a file with that name.";
-    if (!MoveFileExW(from.c_str(), to.c_str(), 0)) return L"Not renamed: " + errorText(GetLastError()) + L"."; return L"";
+    bool marked = e.level > 0 || e.level != e.own; if (marked) if (wstring why = writeMarks(root, { { to.wstring(), e.level } }, false); !why.empty()) return L"Not renamed: " + why + L".";      // it stays for the same people, also when "18+" goes from its name
+    if (!MoveFileExW(from.c_str(), to.c_str(), 0)) { DWORD err = GetLastError(); if (marked) writeMarks(root, { { to.wstring(), -1 }, { from.wstring(), e.level } }, false); return L"Not renamed: " + errorText(err) + L"."; } if (lower(from.wstring()) != lower(to.wstring())) writeMarks(root, { { from.wstring(), -1 } }, false); return L"";
 }
 wstring cardIsOurs(const wstring &root, DWORD serial)
 {
@@ -240,17 +270,20 @@ wstring setConsoleClock(const wstring &root, DWORD serial)      // the console h
     if (!e) CloseHandle(h); h = CreateFileW(n.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_FLAG_WRITE_THROUGH, nullptr); if (h == INVALID_HANDLE_VALUE) return errorText(GetLastError()); ok = WriteFile(h, now, len, &w, nullptr) && w == (DWORD)len; e = ok ? 0 : GetLastError(); CloseHandle(h);
     if (ok && !MoveFileExW(n.c_str(), f.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) { ok = false; e = GetLastError(); } if (!ok) DeleteFileW(n.c_str()); return ok ? L"" : errorText(e);
 }
+static wstring ageText(const std::string &menu, const wstring &root)      // menu/parental.txt, chosen on the console (port/front/age.h). No file: adult
+{
+    if (menu.find("parental.txt") == std::string::npos) return L""; std::ifstream f(fs::path(root) / L"retroarch\\menu\\parental.txt"); std::string w; if (!f) return L"Adult"; f >> w; return w == "unlocked" ? L"Unlocked" : w == "teen" ? L"Teen" : w == "adult" ? L"Adult" : L"Child";
+}
 bool lockKnown(const wstring &root) { return menuFile(root).find("/tmp/lock_open") != std::string::npos; }
 wstring setLock(const wstring &root, DWORD serial, const wstring &pin)      // menu/lock.txt, read by the console's port/front/lock.h: "1 ROUNDS SALT HASH"
 {
     if (wstring why = cardIsOurs(root, serial); !why.empty()) return why;
-    wstring f = root + L"retroarch\\menu\\lock.txt", n = root + L"retroarch\\menu\\lock.new"; if (pin.empty()) return DeleteFileW(f.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND ? L"" : errorText(GetLastError());
+    wstring f = root + L"retroarch\\menu\\lock.txt"; if (pin.empty()) return DeleteFileW(f.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND ? L"" : errorText(GetLastError());
     if (pin.size() != 4 || pin.find_first_not_of(L"0123456789") != wstring::npos) return L"it has to be four digits"; if (!lockKnown(root)) return L"the console's menu is too old for it";
     const int rounds = 4000; BYTE b[52], h[32]; if (BCryptGenRandom(nullptr, b + 32, 16, BCRYPT_USE_SYSTEM_PREFERRED_RNG)) return L"Windows gave no random numbers"; for (int i = 0; i < 4; i++) b[48 + i] = (BYTE)pin[i];
     if (BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, b + 32, 20, h, 32)) return L"Windows could not work it out"; for (int i = 0; i < rounds; i++) { memcpy(b, h, 32); if (BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, b, 52, h, 32)) return L"Windows could not work it out"; }
     std::string s = "1 " + std::to_string(rounds) + " "; char x[3]; for (int i = 32; i < 48; i++) snprintf(x, 3, "%02x", b[i]), s += x; s += " "; for (BYTE v : h) snprintf(x, 3, "%02x", v), s += x; s += "\n"; SecureZeroMemory(b, sizeof b);
-    HANDLE o = CreateFileW(n.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_FLAG_WRITE_THROUGH, nullptr); if (o == INVALID_HANDLE_VALUE) return errorText(GetLastError()); DWORD w = 0; bool ok = WriteFile(o, s.data(), (DWORD)s.size(), &w, nullptr) && w == s.size(); DWORD e = ok ? 0 : GetLastError(); CloseHandle(o);
-    if (ok && !MoveFileExW(n.c_str(), f.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) { ok = false; e = GetLastError(); } if (!ok) DeleteFileW(n.c_str()); return ok ? L"" : errorText(e);
+    return swapIn(f, s);
 }
 bool ejectCard(const wstring &root, wstring &why)      // the same steps as Eject in Explorer. Without the lock nothing is touched
 {

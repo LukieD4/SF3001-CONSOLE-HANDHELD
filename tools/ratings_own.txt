@@ -1,0 +1,18 @@
+# Games no source has a rating for, by our own judgement. Only games that are clearly not for children; the rest stays without a rating.
+# console | safe, questionable or explicit | name
+PlayStation | explicit | Carmageddon
+PlayStation | explicit | Grand Theft Auto London
+PlayStation | explicit | GTA London
+PlayStation | explicit | GTA London 1969
+PlayStation | explicit | GTA
+PlayStation | explicit | GTA 2
+PlayStation | explicit | Project Overkill
+PlayStation | explicit | Hellnight
+PlayStation | explicit | Dark Messiah
+PlayStation | questionable | Rogue Trip
+PlayStation | questionable | Rogue Trip Vacation 2012
+PlayStation | questionable | Critical Depth
+PlayStation | questionable | Warhawk
+PlayStation | questionable | Strider 2
+PlayStation | questionable | Echo Night
+Mega Drive | explicit | Splatterhouse 3

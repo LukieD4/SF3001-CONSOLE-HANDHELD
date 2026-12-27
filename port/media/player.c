@@ -26,7 +26,7 @@ static void pl_flush(void) { mus->hold = 1; usleep(45000); mus->out = mus->in; }
 static int pl_go(int to, double at, int step)      /* another song or another place, at once. Songs that cannot be played are passed over */
 {
    int n; pl_flush(); if (step && to >= list.n) to = 0; if (to < 0) to = list.n - 1;
-   for (n = 0; to != spot || !pl.open; n++) { spot = to; if (pl_song(list.f[order_[spot]].path)) break; if (n >= list.n || n > 40) { mus->failed = 1; return 0; } to = (to + (step < 0 ? list.n - 1 : 1)) % list.n; at = 0; }
+   for (n = 0; to != spot || !pl.open; n++) { spot = to; if (!(step && lock_keeps(list.f[order_[spot]].path)) && pl_song(list.f[order_[spot]].path)) break; if (n >= list.n || n > 40) { mus->failed = 1; return 0; } to = (to + (step < 0 ? list.n - 1 : 1)) % list.n; at = 0; }
    if (at > 0 || !n) { dec_seek(&pl.d, at); conv_open(&pl.c, pl.rate); }
    pl.from = (float)pl.d.at; pl.mark = mus->in; pl.pend = 1; return 1;
 }
@@ -70,7 +70,7 @@ static int player(const char *path)
          if (mus->repeat == 2) { pl.mark = mus->in; pl.from = 0; dec_seek(&pl.d, 0); conv_open(&pl.c, pl.rate); pl.pend = 1; ended = 0; }
          else if (mus->repeat == 1 || spot + 1 < list.n)
          {
-            for (i = 0; i < list.n && i < 40; i++) { spot = (spot + 1) % list.n; if (pl_song(list.f[order_[spot]].path)) break; } if (!pl.open) { mus->failed = 1; break; } ended = 0;
+            for (i = 0; i < list.n && i < 40; i++) { spot = (spot + 1) % list.n; if (!lock_keeps(list.f[order_[spot]].path) && pl_song(list.f[order_[spot]].path)) break; } if (!pl.open) { mus->failed = 1; break; } ended = 0;
          }
          else if (!have) { usleep(300000); mus->on = 0; if (!pl_go(0, 0, 1)) break; ended = 0; }      /* the end: ready to begin again */
          else usleep(30000);

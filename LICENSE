@@ -75,6 +75,12 @@ nothing here limits the rights their licences give you.
     The program "pcsx_rearmed_libretro.so" built from it and PCSX ReARMed
     (https://github.com/libretro/pcsx_rearmed)
 
+  Creative Commons Attribution-ShareAlike 4.0 (LICENSES/CC-BY-SA-4.0.txt)
+    port/front/ratings.txt
+    The list of game ratings, made by tools/ratings.py from libretro-database
+    (https://github.com/libretro/libretro-database, by its contributors) and
+    Wikidata (CC0). Changed: names shortened, ratings put into three levels.
+
   Public domain, MIT or similar, as written in each file
     port/media/third/ (stb_image, stb_vorbis, dr_flac, dr_mp3, retro_inline)
 

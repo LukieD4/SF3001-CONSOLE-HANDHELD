@@ -123,12 +123,12 @@ static CardInfo card; static vector<Entry> all; static vector<int> shown; static
 static float glide; static struct { float to = 0, now = 0; } scroll[SECTIONS]; static float contentH, viewH; static std::set<wstring> chosen; static int focus = -1, anchor = -1; static bool keyed;      // keyed: moved with the keyboard, so keep the focus in sight
 static wstring find; static bool finding; static double started, changed; static bool ejected; static wstring ejectNote; static bool scanning;
 static struct { wstring say; double until = 0; bool bad = false; } toast;
-struct MenuItem { wstring name; int act; }; static struct { bool on = false; float x, y; vector<MenuItem> it; } menu;
-enum Ask { A_NONE, A_DELETE, A_RENAME, A_SIZE, A_COMIC, A_POOL, A_PIN, A_UPDATE }; static struct { Ask what = A_NONE; wstring title, note, text, wrong; bool all = false, fit = true; Plan plan; vector<wstring> paths; } ask;
+struct MenuItem { wstring name; int act; bool on = false; }; static struct { bool on = false; float x, y; vector<MenuItem> it; } menu;
+enum Ask { A_NONE, A_DELETE, A_RENAME, A_SIZE, A_COMIC, A_POOL, A_PIN, A_UPDATE, A_AGE }; static struct { Ask what = A_NONE; wstring title, note, text, wrong; bool all = false, fit = true; Plan plan; vector<wstring> paths; } ask;
 static bool asksText() { return ask.what == A_RENAME || ask.what == A_COMIC || ask.what == A_POOL || ask.what == A_PIN; }
 static bool planning; static double planFrom; static struct { int step = 0, turn = 0; PoolFacts f; std::shared_ptr<std::atomic<bool>> cancel; } pool;      // step: 0 waiting for a link, 1 looking, 2 found
 static bool dropping; static int dropCount; static wstring dropLink; static struct { float x = -1, y = -1; bool down = false, dragged = false; float dx, dy; int on = -1; float bar = -1; } mouse;
-enum Act { NOTHING, GO, ONLY, UPLOAD, ITEM, SEARCH, SEARCH_CLEAR, STOP, CLOSE_TOAST, M_ITEM, M_OUT, D_YES, D_NO, D_FIELD, BAR, EJECT, BACKUP, OPEN, SAVE, RENAME, REMOVE, REVEAL, SELECT_ALL, AGAIN, SOURCE, D_ALT, D_SMALL, TO_COMIC, PASSCODE, UPDATE };
+enum Act { NOTHING, GO, ONLY, UPLOAD, ITEM, SEARCH, SEARCH_CLEAR, STOP, CLOSE_TOAST, M_ITEM, M_OUT, D_YES, D_NO, D_FIELD, BAR, EJECT, BACKUP, OPEN, SAVE, RENAME, REMOVE, REVEAL, SELECT_ALL, AGAIN, SOURCE, D_ALT, D_SMALL, TO_COMIC, PASSCODE, UPDATE, MARK /* and the next two */, MARK_TEEN, MARK_ADULT };
 struct Zone { float x, y, w, h; int act, n; wstring name; }; static vector<Zone> zones, live; static int hot = -1;
 static const wchar_t *const sectionName[] = { L"Album", L"Music", L"Movies", L"Books", L"Card" }; static const int sectionIcon[] = { I_PHOTO, I_NOTE, I_FILM, I_BOOK, I_CARD }; static const int kindIcon[] = { I_CAMERA, I_PHOTO, I_FILM, I_NOTE, I_FILM, I_BOOK };
 
@@ -166,12 +166,18 @@ static void findNow()
 static void go(int s) { s = std::clamp(s, 0, SECTIONS - 1); if (s == at) return; at = (Section)s; play(S_SLIDE); chosen.clear(); focus = anchor = -1; changed = now; find.clear(); finding = false; menu.on = false; filter(); }
 
 // ---- doing things
+static void send(Plan p, const wstring &say)      // with a passcode on the card: who is it for? A pool has its own rating
+{
+    p.root = card.root; if (!card.lock || !card.flags || p.items.empty() || p.items[0].pool) { startJob(std::move(p), say); return; }
+    ask = { A_AGE, p.items.size() == 1 ? L"Who may open this?" : L"Who may open these?", p.items.size() == 1 ? p.items[0].name : plural(p.items.size(), L"file"), say, L"" }; ask.plan = std::move(p);
+}
+static void sendFor(int level) { ask.what = A_NONE; ask.plan.level = level ? level : -1; wstring say; say.swap(ask.text); play(S_OPEN); startJob(std::move(ask.plan), say); }      // for everyone: no mark, so what a file says by itself still counts
 static void begin(Plan p)      // everything is settled: off it goes
 {
     wstring why; unsigned long long need = 0; for (auto &i : p.items) need += i.guess; if (!freeEnough(card.root, need, why)) { play(S_BACK); return tell(why, true); }
     int best = -1, kinds = 0; for (int k = 0; k < KINDS; k++) if (p.count[k]) { kinds++; if (best < 0 || p.count[k] > p.count[best]) best = k; }
     wstring say = L"%d file%s uploaded."; if (kinds > 1) { say = L"%d file%s uploaded:"; bool first = true; for (int k = 0; k < KINDS; k++) if (p.count[k]) { say += (first ? L" " : L", ") + std::to_wstring(p.count[k]) + L" to " + kindInfo[k].name; first = false; } say += L"."; }
-    if (best >= 0) { Section s = kindInfo[best].section; if (s != at) go(s); if (s == ALBUM && only >= 0 && only != best) { only = -1; filter(); } } play(S_OPEN); startJob(std::move(p), say);
+    if (best >= 0) { Section s = kindInfo[best].section; if (s != at) go(s); if (s == ALBUM && only >= 0 && only != best) { only = -1; filter(); } } play(S_OPEN); send(std::move(p), say);
 }
 static void planned(Plan &p)      // looked through: is there something to ask first?
 {
@@ -192,11 +198,11 @@ static wstring safeName(wstring s) { wstring o; for (wchar_t c : s) if (c >= 32 
 static void makeBook(const wstring &name, Item i, unsigned long long size)
 {
     wstring why; i.name = safeName(name) + L".pdf"; i.dir = folderFor(card.root, BOOKKIND); i.size = size; i.make = COMIC; i.must = true; i.fit = ask.fit; i.guess = ask.fit ? size / 2 : size; if (!freeEnough(card.root, i.guess, why)) { play(S_BACK); return tell(why, true); }
-    Plan p; p.items.push_back(std::move(i)); if (at != BOOKS) go(BOOKS); play(S_OPEN); startJob(std::move(p), L"%d comic%s made.");
+    Plan p; p.level = i.pool ? -1 : ask.plan.level; p.items.push_back(std::move(i)); if (at != BOOKS) go(BOOKS); play(S_OPEN); send(std::move(p), L"%d comic%s made.");
 }
 static void comicOfChosen()
 {
-    Plan p; for (int i : shown) if (chosen.count(all[i].path) && (all[i].kind == PHOTOS || all[i].kind == SHOTS)) p.comic.push_back(all[i].path); if (p.comic.size() < 2) return; if (progress.busy) return tell(L"Still busy. Try again when this is done.", true);
+    Plan p; for (int i : shown) if (chosen.count(all[i].path) && (all[i].kind == PHOTOS || all[i].kind == SHOTS)) { p.comic.push_back(all[i].path); if (all[i].level > 0) p.level = std::max(p.level, all[i].level); } if (p.comic.size() < 2) return; if (progress.busy) return tell(L"Still busy. Try again when this is done.", true);
     std::sort(p.comic.begin(), p.comic.end(), [](auto &a, auto &b) { return StrCmpLogicalW(PathFindFileNameW(a.c_str()), PathFindFileNameW(b.c_str())) < 0; }); p.comicName = PathFindFileNameW(p.comic[0].c_str()); if (size_t d = p.comicName.rfind(L'.'); d != wstring::npos) p.comicName.resize(d); progress.cancel = false; ask.paths.clear(); planned(p);
 }
 // ---- the e621 source
@@ -235,6 +241,13 @@ static void save()
     vector<wstring> to; auto v = chosenPaths(); if (v.empty()) return; if (progress.busy) return tell(L"Still copying. Try again when this is done.", true); if (!browse(to, true)) return;
     Plan p = planSave(v, to[0]); wstring why; if (p.items.empty()) return tell(L"Already in that folder."); if (!freeEnough(to[0], p.full, why)) return tell(why, true); startJob(std::move(p), L"%d file%s saved to this PC.");
 }
+static void mark(int level)
+{
+    if (chosen.empty()) return; if (!card.flags) { play(S_BACK); return tell(L"Update the console's menu first.", true); }
+    Marks m; for (int i : shown) if (chosen.count(all[i].path)) m.push_back({ all[i].path, level || all[i].own > 0 ? level : -1 }); wstring why = setMarks(card.root, serial, m); if (!why.empty()) { play(S_BACK); return tell(L"Not marked: " + why + L".", true); }
+    for (int i : shown) if (chosen.count(all[i].path)) all[i].level = level; play(S_OPEN); static const wchar_t *t[] = { L"for everyone", L"as Teen", L"as Adult" };
+    tell((m.size() == 1 ? wstring(L"Marked ") : plural(m.size(), L"file") + L" marked ") + t[level] + L"." + (level && !card.lock ? L" Set a passcode on the Card page to lock " + wstring(m.size() == 1 ? L"it." : L"them.") : L""));
+}
 static wstring backupTo; static void backup()
 {
     if (progress.busy) return tell(L"Still copying. Try again when this is done.", true); PWSTR d; wstring dir = backupTo; if (dir.empty() && SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &d))) { dir = d; CoTaskMemFree(d); } if (dir.empty()) return;
@@ -243,7 +256,7 @@ static wstring backupTo; static void backup()
 }
 static void remove()
 {
-    int ok = 0; DWORD err = 0; for (auto &p : chosenPaths()) { SetFileAttributesW(p.c_str(), FILE_ATTRIBUTE_NORMAL); if (DeleteFileW(p.c_str())) ok++; else err = GetLastError(); }
+    int ok = 0; DWORD err = 0; Marks gone; for (auto &p : chosenPaths()) { SetFileAttributesW(p.c_str(), FILE_ATTRIBUTE_NORMAL); if (DeleteFileW(p.c_str())) ok++, gone.push_back({ p, -1 }); else err = GetLastError(); } setMarks(card.root, serial, gone);
     chosen.clear(); play(S_BACK); if (err) tell(plural(ok, L"file") + L" deleted. Some were not: " + errorText(err) + L".", true); else tell(plural(ok, L"file") + L" deleted."); look(); findNow();
 }
 static void askDelete()
@@ -256,7 +269,7 @@ static void askPin() { if (!lockKnown(card.root)) return tell(L"Update the conso
 static void pinSave(wstring pin)
 {
     bool had = card.lock; for (int i = 0; i < 100 && clockBusy; i++) Sleep(20); wstring why = setLock(card.root, serial, pin); if (!why.empty()) { ask.wrong = L"Not saved: " + why + L"."; play(S_BACK); return; }
-    ask.what = A_NONE; ask.text.clear(); card.lock = !pin.empty(); play(S_OPEN); tell(pin.empty() ? L"Passcode turned off." : had ? L"Passcode changed." : L"Passcode set.");
+    ask.what = A_NONE; ask.text.clear(); card.lock = !pin.empty(); play(S_OPEN); tell(pin.empty() ? L"Passcode turned off." : had ? L"Passcode changed." : card.age.empty() ? L"Passcode set." : L"Passcode set. Choose the age on the console, in Settings.");
 }
 // ---- new versions
 static Update news; static int newsStep, haveBuild, oldBuild = -1; static bool newsOffer, goOn; static wstring selfArgs;      // newsStep: 1 looking, 2 known. goOn: the app has just been replaced, the console is next
@@ -282,16 +295,18 @@ static void answer(bool yes)
 {
     if (yes && ask.what == A_UPDATE && (newApp() || newConsole())) return updateStart();
     if (yes && ask.what == A_UPDATE) { ask.what = A_NONE; play(S_BACK); return; }
+    if (yes && ask.what == A_AGE) return sendFor(std::max(ask.plan.level, 0));
     if (yes && ask.what == A_PIN) { if (ask.text.size() < 4) { ask.wrong = L"Four digits."; play(S_BACK); return; } return pinSave(ask.text); }
-    if (yes && ask.what == A_RENAME) { auto e = one(); if (e) { wstring why = renameEntry(*e, ask.text); if (!why.empty()) { ask.wrong = why; play(S_BACK); return; } chosen.clear(); look(); play(S_OPEN); } ask.what = A_NONE; }
+    if (yes && ask.what == A_RENAME) { auto e = one(); if (e) { wstring why = renameEntry(card.root, *e, ask.text); if (!why.empty()) { ask.wrong = why; play(S_BACK); return; } chosen.clear(); look(); play(S_OPEN); } ask.what = A_NONE; }
     else if (yes && ask.what == A_DELETE) { ask.what = A_NONE; remove(); }
     else if (yes && ask.what == A_SIZE) { ask.what = A_NONE; choose(ask.plan, true); begin(std::move(ask.plan)); }
     else if (yes && ask.what == A_COMIC) { if (ask.text.find_first_not_of(L" .") == wstring::npos) { ask.wrong = L"Give the comic a name."; play(S_BACK); return; } ask.what = A_NONE; Item i; i.pages = std::move(ask.plan.comic); unsigned long long b = 0; for (auto &p : i.pages) { WIN32_FILE_ATTRIBUTE_DATA d; if (GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &d)) b += (unsigned long long)d.nFileSizeHigh << 32 | d.nFileSizeLow; } makeBook(ask.text, std::move(i), b); }
     else if (yes && ask.what == A_POOL) { if (pool.step == 1) return; if (!pool.step) return poolLook(); ask.what = A_NONE; Item i; i.pool = pool.f.pool; makeBook(pool.f.title, std::move(i), pool.f.bytes); poolStop(); }
     else { if (ask.what == A_POOL) poolStop(); ask.what = A_NONE; play(S_BACK); }
 }
-static void other()      // the button in between
+static void other(int n)      // the button in between
 {
+    if (ask.what == A_AGE) return sendFor(n);
     if (ask.what == A_PIN) return pinSave(L"");
     if (ask.what == A_UPDATE) { if (progress.busy) return tell(L"Still busy. Try again when this is done.", true); ask.what = A_NONE; play(S_OPEN); goBack(card.root, serial); return; }
     if (ask.what == A_SIZE) { ask.what = A_NONE; choose(ask.plan, false); begin(std::move(ask.plan)); } else if (ask.what == A_COMIC) { ask.what = A_NONE; auto p = ask.paths; upload(p, true); }
@@ -322,7 +337,7 @@ static void paste()
 }
 static void doAct(int a)
 {
-    switch (a) { case OPEN: open(); break; case SAVE: save(); break; case RENAME: askRename(); break; case REMOVE: askDelete(); break; case REVEAL: reveal(); break; case SELECT_ALL: for (int i : shown) chosen.insert(all[i].path); play(S_MOVE); break; case UPLOAD: { vector<wstring> v; if (browse(v, false)) upload(v); } break; case EJECT: ejectNow(); break; case BACKUP: backup(); break; case SOURCE: askPool(L""); break; case TO_COMIC: comicOfChosen(); break; case PASSCODE: askPin(); break; case UPDATE: askUpdate(); break; }
+    switch (a) { case OPEN: open(); break; case SAVE: save(); break; case RENAME: askRename(); break; case REMOVE: askDelete(); break; case REVEAL: reveal(); break; case SELECT_ALL: for (int i : shown) chosen.insert(all[i].path); play(S_MOVE); break; case UPLOAD: { vector<wstring> v; if (browse(v, false)) upload(v); } break; case EJECT: ejectNow(); break; case BACKUP: backup(); break; case SOURCE: askPool(L""); break; case TO_COMIC: comicOfChosen(); break; case PASSCODE: askPin(); break; case UPDATE: askUpdate(); break; case MARK: case MARK_TEEN: case MARK_ADULT: mark(a - MARK); break; }
 }
 
 // ---- the picture
@@ -331,6 +346,10 @@ static void button(const wstring &s, float x, float y, float w, int act, int n =
 {
     bool h = isHot(act, n); ink(1, strong ? (h ? 1.f : .9f) : h ? .3f : .16f); fill(x, y, w, 32, 16); float tw = width(SMALL, s), x0 = x + (w - tw - (ic >= 0 ? 22 : 0)) / 2; if (ic >= 0) { icon(ic, x0 - 2, y + 7, 18, 1, 0); x0 += 22; }
     if (strong) { auto l = layout(SMALL, s, w); ink3(10, 14, 24, 1); dc->DrawTextLayout({ x0, y + 8 }, l.Get(), brush.Get()); } else text(SMALL, s, x0, y + 8, 1, 4000, LEFT, 0); zone(x, y, w, 32, act, n, s);
+}
+static float badge(int level, float x, float y, float a, bool right = false)      // who it is for, when not for everyone
+{
+    if (level < 1 || !card.flags) return 0; const wchar_t *s = level == 1 ? L"Teen" : L"Adult"; float w = width(SMALL, s) + 16; if (right) x -= w; ink3(10, 11, 16, a * .78f); fill(x, y, w, 22, 11); text(SMALL, s, x + 8, y + 3, a, 100, LEFT, 0); return w;
 }
 struct Shape { float tw, th, label, gap; bool cover; int cols; float w, h; };
 static Shape shape()
@@ -362,12 +381,13 @@ static void drawList(float in)
         if (has) { auto &i = p->second.in; i = std::min(1.f, i + (float)dt * 5); }
         if (at == MUSIC) {
             ink(sel ? 1.f : 0.f, a * (sel ? .24f : h ? .3f : .16f)); if (h && !sel) ink(1, a * .12f); fill(x, y, s.w, s.th, 10); if (has) picture(p->second, x + 6, y + 6, 40, 40, 5, a * p->second.in, true); else icon(I_NOTE, x + 14, y + 13, 26, a * .7f);
-            float rx = x + s.w - 16; rx -= text(SMALL, sizeText(e.size), rx, y + 18, a * .6f, 200, RIGHT) + 24; float fw = std::min(280.f, s.w * .35f); if (!e.folder.empty()) text(SMALL, e.folder, rx, y + 18, a * .6f, fw, RIGHT); text(MID, e.name, x + 56, y + 16, a, std::max(60.f, rx - (e.folder.empty() ? 0 : fw) - x - 70));
+            float rx = x + s.w - 16; rx -= text(SMALL, sizeText(e.size), rx, y + 18, a * .6f, 200, RIGHT) + 24; if (float b = badge(e.level, rx, y + 15, a, true)) rx -= b + 16; float fw = std::min(280.f, s.w * .35f); if (!e.folder.empty()) text(SMALL, e.folder, rx, y + 18, a * .6f, fw, RIGHT); text(MID, e.name, x + 56, y + 16, a, std::max(60.f, rx - (e.folder.empty() ? 0 : fw) - x - 70));
         } else {
             float g = h ? 3.f : 0; if (has) picture(p->second, x - g, y - g, s.w + 2 * g, s.th + 2 * g, 8, a * p->second.in, s.cover); else { ink3(10, 11, 16, a * .55f); fill(x - g, y - g, s.w + 2 * g, s.th + 2 * g, 8); float k = std::min(48.f, s.th * .4f); icon(kindIcon[e.kind], x + (s.w - k) / 2, y + (s.th - k) / 2, k, a * .45f); }
             if (e.kind == RECS || e.kind == FILMS) { ink(0, a * .5f); dc->FillEllipse({ { x + 20, y + s.th - 20 }, 13, 13 }, brush.Get()); icon(I_FILM, x + 12, y + s.th - 28, 16, a, 0); }
             text(SMALL, e.name, x + 2, y + s.th + 7, a, s.w - 4); text(SMALL, at == ALBUM ? dateText(e.time) : (at == BOOKS ? wstring(e.ext) : L"") == L"" ? sizeText(e.size) : [&] { wstring u = e.ext; CharUpperBuffW(u.data(), (DWORD)u.size()); return u + L"  \u00b7  " + sizeText(e.size); }(), x + 2, y + s.th + 23, a * .55f, s.w - 4);
         }
+        if (at != MUSIC) badge(e.level, x + 7, y + 7, a);
         if (sel) { ink(1, a); frame(x - 2.5f, y - 2.5f, s.w + 5, s.th + 5, 11, 2.6f); if (at != MUSIC) icon(I_TICK, x + s.w - 30, y + 6, 24, a); } else if (foc) { ink(1, a * .5f); frame(x - 2, y - 2, s.w + 4, s.th + 4, 10, 1.4f); }
         float t = std::max(y, TOP - 12), b = std::min(y + s.h, VH - 36); if (b > t) zone(x, t, s.w, b - t, ITEM, n - 1, e.name);
     }
@@ -382,7 +402,8 @@ static void drawCard(float in)
     ink(1, in * .14f); fill(x, y, w, 14, 7); static const float tone[] = { 1, .82f, .66f, .5f }; float at0 = 0; unsigned long long rest = used; for (int i = 0; i < 4; i++) rest -= std::min(rest, by[i]);
     if (card.total) { ink3(theme->c[2][0], theme->c[2][1], theme->c[2][2], in); float k = (float)((double)used / card.total) * w; fill(x, y, std::max(14.f, k), 14, 7); } y += 24; wstring l = L"Games and system " + sizeText(rest); for (int i = 0; i < 4; i++) if (by[i]) l += wstring(L"    ") + sectionName[i] + L" " + sizeText(by[i]); text(SMALL, l, x, y, in * .7f, w); y += 44; (void)tone; (void)at0;
     wstring status = newsStep == 2 && (newConsole() || newApp()) ? newsTitle() : haveBuild ? L"Build " + std::to_wstring(haveBuild) : wstring(L"Look for a new version");
-    struct { int ic, act; const wchar_t *t, *n; } r[] = { { I_EJECT, EJECT, L"Eject the card", nullptr }, { I_SAVE, BACKUP, L"Back up saves and settings", L"To Documents on this PC" }, { I_LOCK, PASSCODE, card.lock ? L"Change passcode" : L"Set passcode", L"Locks 18+ content on the console" }, { I_UPDATE, UPDATE, L"Updates", status.c_str() } };
+    wstring guard = card.age.empty() ? L"Locks adult content on the console" : card.lock ? L"Parental controls: " + card.age : wstring(L"For Parental controls on the console");
+    struct { int ic, act; const wchar_t *t, *n; } r[] = { { I_EJECT, EJECT, L"Eject the card", nullptr }, { I_SAVE, BACKUP, L"Back up saves and settings", L"To Documents on this PC" }, { I_LOCK, PASSCODE, card.lock ? L"Change passcode" : L"Set passcode", guard.c_str() }, { I_UPDATE, UPDATE, L"Updates", status.c_str() } };
     for (auto &i : r) { bool h = isHot(i.act); ink(h ? 1.f : 0.f, in * (h ? .16f : .2f)); fill(x, y, w, 64, 12); icon(i.ic, x + 18, y + 17, 30, in); text(MID, i.t, x + 68, y + (i.n ? 13 : 22), in, w - 84); if (i.n) text(SMALL, i.n, x + 68, y + 36, in * .6f, w - 84); zone(x, y, w, 64, i.act, 0, i.t); y += 74; }
     if (!clockOk && !clockSaid.empty()) { text(SMALL, clockSaid, x, y + 8, in * .75f, w); y += 26; }
     y += 6; const wchar_t *credit = L"SF3001 by LukieD4"; float k = std::max(1.f, std::min(VW, VH) * .027f / 22.5f); D2D1_MATRIX_3X2_F was; dc->GetTransform(&was); dc->SetTransform(D2D1::Matrix3x2F::Scale(k, k, { x, y }) * *D2D1::Matrix3x2F::ReinterpretBaseType(&was));      // LICENSE: at least 2.5% of the window
@@ -396,7 +417,7 @@ static void field(const wstring &s, float x, float y, float w, bool allSel, bool
 }
 static void drawAsk()
 {
-    ink(0, .5f); dc->FillRectangle(box(0, 0, VW, VH), brush.Get()); zone(0, 0, VW, VH, NOTHING); bool isPool = ask.what == A_POOL; bool bare = isPool && !pool.step && ask.wrong.empty(), pin = ask.what == A_PIN; float w = std::min(isPool ? 540.f : pin ? 440.f : 500.f, VW - 40), h = isPool ? bare ? 208.f : 268.f : ask.what == A_COMIC ? 236.f : 178.f, x = (VW - w) / 2, y = (VH - h) / 2, in = x + 28, iw = w - 56; ink3(14, 16, 24, .97f); fill(x, y, w, h, 20); ink(1, .14f); frame(x, y, w, h, 20, 1); text(MID, ask.title, in, y + 24, 1, iw, LEFT, 0);
+    ink(0, .5f); dc->FillRectangle(box(0, 0, VW, VH), brush.Get()); zone(0, 0, VW, VH, NOTHING); bool isPool = ask.what == A_POOL, age = ask.what == A_AGE; bool bare = isPool && !pool.step && ask.wrong.empty(), pin = ask.what == A_PIN; float w = std::min(isPool || age ? 540.f : pin ? 440.f : 500.f, VW - 40), h = isPool ? bare ? 208.f : 268.f : ask.what == A_COMIC ? 236.f : 178.f, x = (VW - w) / 2, y = (VH - h) / 2, in = x + 28, iw = w - 56; ink3(14, 16, 24, .97f); fill(x, y, w, h, 20); ink(1, .14f); frame(x, y, w, h, 20, 1); text(MID, ask.title, in, y + 24, 1, iw, LEFT, 0);
     if (asksText()) { field(ask.text, in, y + 56, iw, ask.all, true); if ((isPool || pin) && ask.text.empty()) text(SMALL, pin ? L"Four digits" : L"e621 pool link", in + 14, y + 65, .45f, iw - 24, LEFT, 0); zone(in, y + 56, iw, 34, D_FIELD); }
     const wchar_t *yes = L"Delete", *alt = nullptr; float by = y + h - 52;
     auto tick = [&](float ty) { bool hh = isHot(D_SMALL); ink(1, ask.fit ? .9f : hh ? .3f : .16f); fill(in, ty, 18, 18, 5); if (ask.fit) { ink3(10, 14, 24, 1); dc->DrawLine({ in + 4.5f, ty + 9.5f }, { in + 8, ty + 13 }, brush.Get(), 2); dc->DrawLine({ in + 8, ty + 13 }, { in + 14, ty + 5.5f }, brush.Get(), 2); } text(SMALL, L"Size pages for the console", in + 28, ty + 1, hh ? 1.f : .85f, iw - 28, LEFT, 0); zone(in, ty - 4, iw, 26, D_SMALL, 0, L"Size pages for the console"); };
@@ -412,6 +433,7 @@ static void drawAsk()
             if (!ask.wrong.empty()) wrapped(ask.wrong, in, t, iw, .9f); else if (pool.step == 1) { float k = (float)fmod(now, 1.4) / 1.4f; text(SMALL, L"Looking it up...", in, t, .85f, iw, LEFT, 0); ink(1, .14f); fill(in, t + 28, iw, 4, 2); ink(1, .8f); fill(in + (iw - 90) * (.5f - .5f * cosf(k * 6.2832f)), t + 28, 90, 4, 2); }
             else if (pool.step == 2) { auto &f = pool.f; text(MID, f.title, in, t - 2, 1, iw, LEFT, 0); text(SMALL, plural(f.pages, L"page") + L", " + sizeText(f.bytes) + L" to download.  " + ratingText(f), in, t + 24, .8f, iw, LEFT, 0); wstring n; for (auto &e : all) if (e.kind == BOOKKIND && !_wcsicmp(e.name.c_str(), safeName(f.title).c_str())) n = L"Already on the card."; if (n.empty() && f.left) n = plural(f.left, L"page") + L" not available."; if (n.empty() && f.ratings.count(L"explicit") && !card.lock) n = L"No passcode is set."; text(SMALL, n, in, t + 45, .55f, iw, LEFT, 0); }
             tick(y + h - 90); } break;
+        case A_AGE: { text(SMALL, ask.note, in, y + 54, .85f, iw, LEFT, 0); text(SMALL, L"Others need the passcode.", in, y + 78, .55f, iw, LEFT, 0); static const wchar_t *t[] = { L"Everyone", L"Teen", L"Adult" }; float bx = x + w - 28; for (int i = 0; i < 3; i++) { bx -= 112; button(t[i], bx, by, 112, D_ALT, i, i == std::max(ask.plan.level, 0)); bx -= 10; } button(L"Cancel", bx - 86, by, 86, D_NO); } return;
         default: break; }
     float bw = 124, bx = x + w - 28 - bw; if (isPool && pool.step == 1) ink(1, .1f), fill(bx, by, bw, 32, 16), text(SMALL, yes, bx + bw / 2, by + 8, .4f, bw, CENTRE, 0); else button(yes, bx, by, bw, D_YES, 0, true); if (alt) { bx -= bw + 10; button(alt, bx, by, bw, D_ALT); } bx -= 100; bool offer = ask.what == A_UPDATE; if (!offer || newApp() || newConsole()) button(offer ? L"Later" : L"Cancel", bx, by, 90, D_NO);
 }
@@ -439,7 +461,7 @@ static void drawAll()
         float w = std::min(460.f, VW - 40), x = (VW - w) / 2, y = VH - 112; ink3(10, 11, 16, .9f); fill(x, y, w, 72, 16); zone(x, y, w, 72, NOTHING); double d = (double)progress.done, t = std::max(1.0, (double)progress.total); wstring n = L"Looking through the files", u = L" "; if (progress.busy) { std::lock_guard g(progress.lock); n = progress.line; u = progress.under; } else d = 0;
         text(SMALL, n, x + 20, y + 14, 1, w - 120, LEFT, 0); text(SMALL, u.empty() ? sizeText(progress.done) + L" of " + sizeText(progress.total) : u, x + 20, y + 48, .6f, w - 120, LEFT, 0); ink(1, .2f); fill(x + 20, y + 37, w - 120, 6, 3); ink(1, 1); fill(x + 20, y + 37, std::max(6.f, (float)std::min(1., d / t) * (w - 120)), 6, 3); button(L"Stop", x + w - 84, y + 20, 68, STOP); }
     else if (toast.until > now) { float a = std::min(1.f, (float)(toast.until - now) * 3), w = std::min(560.f, VW - 40); auto l = layout(SMALL, toast.say, w - 64); l->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP); l->SetMaxHeight(200); DWRITE_TRIMMING no = {}; l->SetTrimming(&no, nullptr); DWRITE_TEXT_METRICS m; l->GetMetrics(&m); float h = m.height + 24, tw = std::min(w, m.width + 66), x = (VW - tw) / 2, y = VH - 44 - h; ink3(10, 11, 16, .92f * a); fill(x, y, tw, h, 16); icon(toast.bad ? I_INFO : I_TICK, x + 14, y + h / 2 - 10, 20, a, 0); ink(1, a); dc->DrawTextLayout({ x + 46, y + 12 }, l.Get(), brush.Get()); zone(x, y, tw, h, CLOSE_TOAST, 0, toast.say); }
-    if (menu.on) { zone(0, 0, VW, VH, M_OUT); float w = 210, h = menu.it.size() * 34 + 12.f, x = std::min(menu.x, VW - w - 8), y = std::min(menu.y, VH - h - 8); ink3(10, 11, 16, .95f); fill(x, y, w, h, 12); ink(1, .16f); frame(x, y, w, h, 12, 1); for (int i = 0; i < (int)menu.it.size(); i++) { float iy = y + 6 + i * 34; if (isHot(M_ITEM, i)) { ink(1, .18f); fill(x + 6, iy, w - 12, 34, 8); } text(SMALL, menu.it[i].name, x + 20, iy + 9, 1, w - 30, LEFT, 0); zone(x + 6, iy, w - 12, 34, M_ITEM, i, menu.it[i].name); } }
+    if (menu.on) { zone(0, 0, VW, VH, M_OUT); float w = 210, h = menu.it.size() * 34 + 12.f, x = std::min(menu.x, VW - w - 8), y = std::min(menu.y, VH - h - 8); ink3(10, 11, 16, .95f); fill(x, y, w, h, 12); ink(1, .16f); frame(x, y, w, h, 12, 1); for (int i = 0; i < (int)menu.it.size(); i++) { float iy = y + 6 + i * 34; if (isHot(M_ITEM, i)) { ink(1, .18f); fill(x + 6, iy, w - 12, 34, 8); } text(SMALL, menu.it[i].name, x + 20, iy + 9, 1, w - 30, LEFT, 0); if (menu.it[i].on) icon(I_TICK, x + w - 34, iy + 8, 18, 1, 0); zone(x + 6, iy, w - 12, 34, M_ITEM, i, menu.it[i].name); } }
     if (ask.what) drawAsk();
     if (dropping) { ink3(10, 11, 16, .72f); dc->FillRectangle(box(0, 0, VW, VH), brush.Get()); ink(1, .8f); frame(18, 18, VW - 36, VH - 36, 22, 2); icon(I_UPLOAD, VW / 2 - 36, VH / 2 - 80, 72, 1); text(BIG, !dropLink.empty() ? wstring(L"e621 pool") : dropCount ? L"Upload " + plural(dropCount, L"item") : wstring(L"Nothing here for the console"), VW / 2, VH / 2 + 10, 1, VW - 60, CENTRE); }
 }
@@ -502,12 +524,13 @@ static void release(float x, float y)
 {
     int i = hit(x, y); bool was = mouse.down; mouse.down = false; if (mouse.bar >= 0) { mouse.bar = -1; return; } if (!was || mouse.dragged) return; if (i < 0) return; Zone z = live[i];
     if (z.act == ITEM) { if (mouse.on == z.n && mouse.on >= 0) choose(z.n, false, false); return; } if (mouse.on != i) return;
-    switch (z.act) { case GO: go(z.n); break; case ONLY: if (only != z.n) { only = z.n; chosen.clear(); focus = -1; changed = now; scroll[ALBUM] = {}; filter(); play(S_SLIDE); } break; case SEARCH: finding = true; break; case SEARCH_CLEAR: find.clear(); finding = false; filter(); play(S_BACK); break; case SOURCE: askPool(L""); break; case D_ALT: other(); break; case D_SMALL: ask.fit = !ask.fit; play(S_MOVE); break; case STOP: progress.cancel = true; play(S_BACK); break; case CLOSE_TOAST: toast.until = 0; break; case M_ITEM: { int a = menu.it[z.n].act; menu.on = false; doAct(a); } break; case D_YES: answer(true); break; case D_NO: answer(false); break; case D_FIELD: ask.all = false; break; case AGAIN: ejectBegin(); break; default: doAct(z.act); }
+    switch (z.act) { case GO: go(z.n); break; case ONLY: if (only != z.n) { only = z.n; chosen.clear(); focus = -1; changed = now; scroll[ALBUM] = {}; filter(); play(S_SLIDE); } break; case SEARCH: finding = true; break; case SEARCH_CLEAR: find.clear(); finding = false; filter(); play(S_BACK); break; case SOURCE: askPool(L""); break; case D_ALT: other(z.n); break; case D_SMALL: ask.fit = !ask.fit; play(S_MOVE); break; case STOP: progress.cancel = true; play(S_BACK); break; case CLOSE_TOAST: toast.until = 0; break; case M_ITEM: { int a = menu.it[z.n].act; menu.on = false; doAct(a); } break; case D_YES: answer(true); break; case D_NO: answer(false); break; case D_FIELD: ask.all = false; break; case AGAIN: ejectBegin(); break; default: doAct(z.act); }
 }
 static void rightClick(float x, float y)
 {
     int i = hit(x, y); if (ask.what || card.root.empty()) return; menu.on = false; if (i >= 0 && live[i].act == M_OUT) { return; } menu.it.clear(); menu.x = x; menu.y = y;
-    if (i >= 0 && live[i].act == ITEM) { int n = live[i].n; if (n < (int)shown.size() && !chosen.count(all[shown[n]].path)) choose(n, false, false); menu.it = { { L"Open", OPEN }, { L"Save a copy on this PC...", SAVE } }; if (chosen.size() == 1) { menu.it.push_back({ L"Rename", RENAME }); menu.it.push_back({ L"Show in its folder", REVEAL }); } if (at == ALBUM && std::count_if(shown.begin(), shown.end(), [](int i) { return all[i].kind != RECS && chosen.count(all[i].path); }) > 1) menu.it.push_back({ L"Make a comic of these...", TO_COMIC }); menu.it.push_back({ L"Delete", REMOVE }); }
+    if (i >= 0 && live[i].act == ITEM) { int n = live[i].n; if (n < (int)shown.size() && !chosen.count(all[shown[n]].path)) choose(n, false, false); menu.it = { { L"Open", OPEN }, { L"Save a copy on this PC...", SAVE } }; if (chosen.size() == 1) { menu.it.push_back({ L"Rename", RENAME }); menu.it.push_back({ L"Show in its folder", REVEAL }); } if (at == ALBUM && std::count_if(shown.begin(), shown.end(), [](int i) { return all[i].kind != RECS && chosen.count(all[i].path); }) > 1) menu.it.push_back({ L"Make a comic of these...", TO_COMIC });
+        if (card.flags) { static const wchar_t *t[] = { L"Mark for everyone", L"Mark as Teen", L"Mark as Adult" }; for (int k = 0; k < 3; k++) menu.it.push_back({ t[k], MARK + k, std::all_of(shown.begin(), shown.end(), [k](int i) { return !chosen.count(all[i].path) || std::max(all[i].level, 0) == k; }) }); } menu.it.push_back({ L"Delete", REMOVE }); }
     else if (at != CARDPAGE) { menu.it = { { L"Upload...", UPLOAD } }; if (at == BOOKS) menu.it.push_back({ L"Comic from e621...", SOURCE }); if (!shown.empty()) menu.it.push_back({ L"Choose all", SELECT_ALL }); } menu.on = !menu.it.empty(); if (menu.on) play(S_OPEN);
 }
 static void step(int by) { if (shown.empty()) return; int n = focus < 0 ? 0 : std::clamp(focus + by, 0, (int)shown.size() - 1); choose(n, false, shiftKey()); keyed = true; }
@@ -535,7 +558,7 @@ static void testCommand(const wstring &s)      // only with --test: lets the tes
     size_t p = s.find(L' '); wstring c = s.substr(0, p), a = p == wstring::npos ? L"" : s.substr(p + 1); if (c == L"shot") shotPath = a; else if (c == L"mods") mods = _wtoi(a.c_str());
     else if (c == L"drop") { vector<wstring> v; size_t i = 0; while (i <= a.size()) { size_t e = a.find(L'|', i); if (e == wstring::npos) e = a.size(); v.push_back(a.substr(i, e - i)); i = e + 1; } auto o = dataOf(v); if (!o) return tell(L"TEST: no data object", true); DWORD e = DROPEFFECT_COPY | DROPEFFECT_MOVE; POINTL q = {}; drop->DragEnter(o.Get(), 0, q, &e); e = 7; drop->DragOver(0, q, &e); e = 7; drop->Drop(o.Get(), 0, q, &e); if (e != DROPEFFECT_COPY && e != DROPEFFECT_NONE) tell(L"TEST: wrong drop effect", true); }
     else if (c == L"hover") { vector<wstring> v = { a }; auto o = dataOf(v); DWORD e = 7; POINTL q = {}; if (a.empty()) drop->DragLeave(); else drop->DragEnter(o.Get(), 0, q, &e); } else if (c == L"backupto") backupTo = a; else if (c == L"link") askPool(a); else if (c == L"every") SetTimer(win, 1, _wtoi(a.c_str()), nullptr); else if (c == L"slow") progress.slow = _wtoi(a.c_str()); else if (c == L"look") { look(); findNow(); }
-    else if (c == L"state") { wstring o = L"{\"section\":" + std::to_wstring(at) + L",\"busy\":" + (progress.busy || scanning || planning || pool.step == 1 ? L"true" : L"false") + L",\"toast\":" + quote(toast.until > now ? toast.say : L"") + L",\"find\":" + quote(find) + L",\"ask\":" + std::to_wstring(ask.what) + L",\"wrong\":" + quote(ask.wrong) + L",\"title\":" + quote(ask.title) + L",\"note\":" + quote(ask.note) + L",\"clock\":" + quote(clockSaid) + L",\"news\":" + quote(newsTitle()) + L",\"newsStep\":" + std::to_wstring(newsStep) + L",\"build\":" + std::to_wstring(haveBuild) + L",\"app\":\"" APP_VERSION "\"" + L",\"text\":" + quote(ask.text) + L",\"pool\":" + quote(pool.step == 2 ? pool.f.title + L" | " + std::to_wstring(pool.f.pages) + L" | " + ratingText(pool.f) + L" | " + std::to_wstring(pool.f.left) : L"") + L",\"card\":" + quote(card.root) + L",\"theme\":" + quote(theme->name) + L",\"pics\":" + std::to_wstring(std::count_if(pics.begin(), pics.end(), [](auto &x) { return x.second.b; })) + L",\"frame\":" + std::to_wstring(dt) + L",\"names\":["; for (size_t i = 0; i < shown.size(); i++) o += (i ? L"," : L"") + quote(all[shown[i]].name); o += L"],\"chosen\":["; bool f = true; for (int i : shown) if (chosen.count(all[i].path)) { o += (f ? L"" : L",") + quote(all[i].name); f = false; } o += L"],\"zones\":["; for (size_t i = 0; i < live.size(); i++) { auto &z = live[i]; o += (i ? L",[" : L"[") + std::to_wstring(z.act) + L"," + std::to_wstring(z.n) + L"," + quote(z.name) + L"," + std::to_wstring((int)((z.x + z.w / 2) * S)) + L"," + std::to_wstring((int)((z.y + z.h / 2) * S)) + L"]"; } o += L"]}";
+    else if (c == L"state") { wstring o = L"{\"section\":" + std::to_wstring(at) + L",\"busy\":" + (progress.busy || scanning || planning || pool.step == 1 ? L"true" : L"false") + L",\"toast\":" + quote(toast.until > now ? toast.say : L"") + L",\"find\":" + quote(find) + L",\"ask\":" + std::to_wstring(ask.what) + L",\"wrong\":" + quote(ask.wrong) + L",\"title\":" + quote(ask.title) + L",\"note\":" + quote(ask.note) + L",\"clock\":" + quote(clockSaid) + L",\"news\":" + quote(newsTitle()) + L",\"newsStep\":" + std::to_wstring(newsStep) + L",\"build\":" + std::to_wstring(haveBuild) + L",\"app\":\"" APP_VERSION "\"" + L",\"text\":" + quote(ask.text) + L",\"pool\":" + quote(pool.step == 2 ? pool.f.title + L" | " + std::to_wstring(pool.f.pages) + L" | " + ratingText(pool.f) + L" | " + std::to_wstring(pool.f.left) : L"") + L",\"card\":" + quote(card.root) + L",\"theme\":" + quote(theme->name) + L",\"pics\":" + std::to_wstring(std::count_if(pics.begin(), pics.end(), [](auto &x) { return x.second.b; })) + L",\"frame\":" + std::to_wstring(dt) + L",\"names\":["; for (size_t i = 0; i < shown.size(); i++) o += (i ? L"," : L"") + quote(all[shown[i]].name); o += L"],\"levels\":["; for (size_t i = 0; i < shown.size(); i++) o += (i ? L"," : L"") + std::to_wstring(all[shown[i]].level); o += L"],\"ticks\":["; for (size_t i = 0; menu.on && i < menu.it.size(); i++) o += (i ? L"," : L"") + std::to_wstring(menu.it[i].on); o += L"],\"chosen\":["; bool f = true; for (int i : shown) if (chosen.count(all[i].path)) { o += (f ? L"" : L",") + quote(all[i].name); f = false; } o += L"],\"zones\":["; for (size_t i = 0; i < live.size(); i++) { auto &z = live[i]; o += (i ? L",[" : L"[") + std::to_wstring(z.act) + L"," + std::to_wstring(z.n) + L"," + quote(z.name) + L"," + std::to_wstring((int)((z.x + z.w / 2) * S)) + L"," + std::to_wstring((int)((z.y + z.h / 2) * S)) + L"]"; } o += L"]}";
         int n = WideCharToMultiByte(CP_UTF8, 0, o.c_str(), (int)o.size(), nullptr, 0, nullptr, nullptr); std::string u(n, 0); WideCharToMultiByte(CP_UTF8, 0, o.c_str(), (int)o.size(), u.data(), n, nullptr, nullptr); HANDLE h = CreateFileW((a + L".new").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr); DWORD w; WriteFile(h, u.data(), n, &w, nullptr); CloseHandle(h); MoveFileExW((a + L".new").c_str(), a.c_str(), MOVEFILE_REPLACE_EXISTING); }
 }
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)

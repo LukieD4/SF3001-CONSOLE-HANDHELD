@@ -1,13 +1,17 @@
-/* lock.h : the 18+ lock. Shared by the menu and the media program. Our own code.
+/* lock.h : the passcode, and what it is needed for (age.h). Shared by the menu and the media program. Our own code.
  *   menu/lock.txt    "1 ROUNDS SALT HASH", written by the PC app, which alone sets, changes and removes the passcode. No file: no lock
- *   /tmp/lock_open   there while the lock is open: until the console sleeps or is switched off
+ *   /tmp/lock_open   adults: until when everything is open, in seconds since the console was switched on: LEASE seconds from the passcode
+ *   /tmp/lock_one    child and teen: the one file the passcode was given for. The menu forgets it when it comes back
  *   /tmp/lock_tries  wrong tries, and until when to wait
- * Locked: PDFs with rating:explicit among their keywords, and files without a rating whose name, folder or title says 18+, 18 plus, adult only or nsfw.
  * Nothing is encrypted: it keeps somebody with the console in hand out, not somebody with the card in a PC. */
 #define LOCK_OPEN "/tmp/lock_open"
+#define LOCK_ONE "/tmp/lock_one"
 #define LOCK_TRIES "/tmp/lock_tries"
+#define LEASE 60
 #define PIN 4
 static struct { int on /* 1 yes, -1 the file is damaged: stays shut */, rounds; uint8_t salt[16], hash[32]; } lk;
+
+#include "age.h"
 
 static void sha_block(uint32_t *h, const uint8_t *p)
 {
@@ -32,55 +36,29 @@ static void sha_short(const uint8_t *d, int n, uint8_t *out)      /* up to 55 by
    memcpy(b, d, n); b[n] = 0x80; b[62] = n >> 5; b[63] = n << 3; sha_block(h, b); for (i = 0; i < 32; i++) out[i] = h[i / 4] >> (24 - i % 4 * 8);
 }
 static int unhex(const char *s, uint8_t *to, int n) { int i; unsigned v; for (i = 0; i < n; i++) { if (!isxdigit((uint8_t)s[i * 2]) || !isxdigit((uint8_t)s[i * 2 + 1]) || sscanf(s + i * 2, "%2x", &v) != 1) return 0; to[i] = v; } return !s[n * 2]; }
-static void lock_load(void)
+static void lock_read(void)
 {
    char a[40] = "", b[72] = ""; int v = 0; FILE *h = fopen(MINE "lock.txt", "r"); memset(&lk, 0, sizeof(lk)); if (!h) { lk.on = errno == ENOENT ? 0 : -1; return; }
    lk.on = fscanf(h, "%d %d %32s %64s", &v, &lk.rounds, a, b) == 4 && v == 1 && lk.rounds >= 0 && lk.rounds <= 100000 && unhex(a, lk.salt, 16) && unhex(b, lk.hash, 32) ? 1 : -1; fclose(h);
 }
+static void lock_load(void) { lock_read(); age_load(lk.on); }
 static int lock_right(const char *pin)
 {
    uint8_t b[32 + 16 + PIN], h[32]; int i, bad = 0; if (lk.on < 1) return 0; memcpy(b + 32, lk.salt, 16); memcpy(b + 48, pin, PIN); sha_short(b + 32, 16 + PIN, h);
    for (i = 0; i < lk.rounds; i++) { memcpy(b, h, 32); sha_short(b, sizeof(b), h); } for (i = 0; i < 32; i++) bad |= h[i] ^ lk.hash[i]; return !bad;
 }
-static int lock_shut(void) { return lk.on && access(LOCK_OPEN, F_OK); }      /* is it shut now? */
-__attribute__((unused)) static void lock_again(void) { unlink(LOCK_OPEN); }
+static long lock_up(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec; }
+static int lock_left(void) { FILE *h; long end = 0, left; if (age != AGE_ADULT || !(h = fopen(LOCK_OPEN, "r"))) return 0; if (fscanf(h, "%ld", &end) != 1) end = 0; fclose(h); left = end - lock_up(); return left > 0 && left <= LEASE ? (int)left : 0; }      /* seconds it stays open */
+static int lock_shut(void) { return age && !lock_left(); }      /* is it shut now? */
+__attribute__((unused)) static void lock_again(void) { unlink(LOCK_OPEN); unlink(LOCK_ONE); }
+static int lock_one(const char *path) { char b[1000] = ""; FILE *h = fopen(LOCK_ONE, "r"); if (!h) return 0; if (fgets(b, sizeof(b), h)) b[strcspn(b, "\n")] = 0; fclose(h); return !strcmp(b, path); }
 
 /* ---- what is locked */
-static int lock_marked(const char *s)      /* does a name say it? */
-{
-   char b[1000]; const char *p; int n = 0; while (*s && n < 998) { int c = tolower((uint8_t)*s++); if (c == '_' || c == '-') c = ' '; if (c == ' ' && n && b[n - 1] == ' ') continue; b[n++] = c; } b[n] = 0;
-   if (strstr(b, "nsfw") || strstr(b, "adult only") || strstr(b, "adults only")) return 1;
-   for (p = b; (p = strstr(p, "18")); p += 2) { const char *q = p + 2; if (p > b && (isdigit((uint8_t)p[-1]) || p[-1] == '.')) continue; if (*q == ' ') q++; if (*q == '+' || (!strncmp(q, "plus", 4) && !isalpha((uint8_t)q[4]))) return 1; }
-   return 0;
-}
-static int lock_word(const char *b, const char *key, char *to, int most)      /* the text after a key of the PDF's description: (text) or <hex> */
-{
-   const char *p = strstr(b, key); int n = 0, deep = 0; *to = 0; if (!p) return 0; p += strlen(key); while (*p == ' ' || *p == '\n' || *p == '\r') p++;
-   if (*p == '(') for (p++; *p && n < most - 1; p++) { if (*p == '\\' && p[1]) p++; else if (*p == '(') deep++; else if (*p == ')' && !deep--) break; to[n++] = *p; }
-   else if (*p == '<') { unsigned v; for (p++; isxdigit((uint8_t)*p) && isxdigit((uint8_t)p[1]) && n < most - 1; p += 2) if (sscanf(p, "%2x", &v) == 1 && v && v < 0xfe) to[n++] = v; }      /* two bytes a letter: the empty halves are left out */
-   to[n] = 0; return n;
-}
-static int lock_pdf(const char *path, char *title, int most)      /* 1 explicit, 0 another rating, -1 none. Reads three small pieces of the file */
-{
-   static char b[24577]; int d = open(path, O_RDONLY | O_CLOEXEC), n, i, rated = -1; long at, info = 0; off_t end; char *p, *q, w[600]; unsigned long first, many; *title = 0; if (d < 0) return -1;
-   end = lseek(d, 0, SEEK_END); if (end < 100 || (n = pread(d, b, 1024, end > 1024 ? end - 1024 : 0)) < 60) goto out;
-   for (i = 0; i < n; i++) if (!b[i]) b[i] = ' '; b[n] = 0; for (p = NULL, q = b; (q = strstr(q, "startxref")); q++) p = q; if (!p || !(q = strstr(b, "/Info"))) goto out; at = strtol(p + 9, NULL, 10); info = strtol(q + 5, NULL, 10);
-   if (at < 9 || info < 1 || (n = pread(d, b, 64, at)) < 40) goto out; b[n] = 0; if (strncmp(b, "xref", 4)) goto out;
-   first = strtoul(b + 4, &p, 10); many = strtoul(p, &p, 10); while (*p == ' ' || *p == '\r' || *p == '\n') p++; if (first || (unsigned long)info >= many) goto out;
-   if (pread(d, w, 20, at + (p - b) + info * 20) != 20) goto out; w[10] = 0; if ((n = pread(d, b, sizeof(b) - 1, strtol(w, NULL, 10))) < 20) goto out;
-   for (i = 0; i < n; i++) if (!b[i]) b[i] = ' '; b[n] = 0; if (strtol(b, NULL, 10) != info) goto out; if ((p = strstr(b, "endobj"))) *p = 0;
-   lock_word(b, "/Title", title, most); if (lock_word(b, "/Keywords", w, sizeof(w))) rated = strcasestr(w, "rating:explicit") ? 1 : strcasestr(w, "rating:") ? 0 : -1;
-out:
-   close(d); return rated;
-}
-static int lock_is(const char *path)      /* is this one for behind the lock? */
-{
-   char t[400] = ""; const char *e = strrchr(path, '.'); int r = -1; if (!lk.on) return 0;
-   if (e && !strcasecmp(e, ".pdf") && (r = lock_pdf(path, t, sizeof(t))) >= 0) return r;
-   if (!strncmp(path, CARD, sizeof(CARD) - 1)) path += sizeof(CARD) - 1; return lock_marked(path) || lock_marked(t);
-}
-__attribute__((unused)) static int lock_keeps(const char *path) { return lock_shut() && lock_is(path); }      /* may it not be shown now? */
-__attribute__((unused)) static void lock_sift(files_t *l) { int i, n = 0; if (!lock_shut()) return; for (i = 0; i < l->n; i++) if (lock_is(l->f[i].path)) free(l->f[i].path); else l->f[n++] = l->f[i]; l->n = n; }      /* leaves out what is locked */
+static int lock_is(const char *path) { return age && age_over(age_file(path)); }      /* is this one for behind the lock? */
+__attribute__((unused)) static int lock_keeps(const char *path) { return age && lock_is(path) && lock_shut() && !lock_one(path); }      /* may it not be shown now? */
+#define VEILED "Blocked content"      /* the name of anything 18+ as long as it is shut */
+__attribute__((unused)) static int lock_veils(const char *path) { return lock_keeps(path) && age_file(path) == 2; }
+__attribute__((unused)) static void lock_sift(files_t *l) { int i, n = 0; if (!lock_shut()) return; for (i = 0; i < l->n; i++) if (lock_is(l->f[i].path) && !lock_one(l->f[i].path)) free(l->f[i].path); else l->f[n++] = l->f[i]; l->n = n; }      /* leaves out what is locked */
 
 /* ---- the passcode screen: every digit is a button. Cross: up 0, right 1, down 2, left 3. Round ones: top 4, right 5, bottom 6, left 7. Shoulders: left 8, right 9 */
 #define PADS (UP | RIGHT | DOWN | LEFT)
@@ -109,10 +87,9 @@ static void pin_key(int digit, int cx, int cy, int w, int h, int r, int in, uint
    pin_shape(cx, cy, w, h, r, on ? in * 19 / 20 : in / 5, WHITE_INK); pin_text(FONT_BIG, '0' + digit, cx, cy, in, on ? INK(10, 11, 16) : WHITE_INK);
 }
 static void lock_note_tries(int n, uint32_t until) { FILE *h = fopen(LOCK_TRIES, "w"); if (h) { fprintf(h, "%d %u\n", n, until); fclose(h); } }
-static int lock_ask(uint32_t ms, const char *name)      /* 1: open now. ms: where the waves are */
+static int lock_pass(uint32_t ms, const char *name)      /* 1: the right passcode. ms: where the waves are */
 {
    static const int8_t dir[4][2] = { { 0, -1 }, { 1, 0 }, { 0, 1 }, { -1, 0 } }; static const char face[] = "YBAX"; char pin[PIN + 1] = "", b[80]; int n = 0, tries = 0, i, ok = 0, done = 0; uint32_t held = 0xffff, t0 = now_ms(), idle = t0, osd_at = 0, until = 0, bad = 0, last = t0, end = 0; int wipe = 0, frames = 0, again, lost = 0, still = 0, all, soft, dot_x; FILE *h;
-   if (!lock_shut()) return 1;
    if ((h = fopen(LOCK_TRIES, "r"))) { if (fscanf(h, "%d %u", &tries, &until) != 2) tries = 0; fclose(h); }
    play(SND_OPEN);
    while (!stop)
@@ -152,10 +129,17 @@ static int lock_ask(uint32_t ms, const char *name)      /* 1: open now. ms: wher
       if (done && t - end >= 180) break;
       if (!done && n == PIN && !wipe)      /* the last dot is on the screen by now */
       {
-         if (lock_right(pin)) { int f = open(LOCK_OPEN, O_WRONLY | O_CREAT, 0600); if (f >= 0) close(f); unlink(LOCK_TRIES); ok = done = 1; end = now_ms(); play(SND_OPEN); }
+         if (lock_right(pin)) { unlink(LOCK_TRIES); ok = done = 1; end = now_ms(); play(SND_OPEN); }
          else { wipe = 1; bad = now_ms() | 1; until = bad; if (++tries % 5 == 0) until = bad + (tries / 5 > 10 ? 10 : tries / 5) * 30000u; lock_note_tries(tries, until); play(SND_BACK); }
       }
       usleep(12000);
    }
    fprintf(stderr, "[front] passcode screen: %d pictures, %d digits that were missing and drawn again, %d stayed away\n", frames, lost, still); memset(pin, 0, sizeof(pin)); return ok;
+}
+/* asks when it has to. 1: go on. Adults: everything is open for a while. Child and teen: only this file, path NULL is something without one */
+static int lock_ask(uint32_t ms, const char *name, const char *path)
+{
+   FILE *h; if (!lock_shut() || (path && lock_one(path))) return 1; if (!lock_pass(ms, name)) return 0;
+   if (age == AGE_ADULT) { if ((h = fopen(LOCK_OPEN, "w"))) { fprintf(h, "%ld\n", lock_up() + LEASE); fclose(h); } } else if (path && (h = fopen(LOCK_ONE, "w"))) { fprintf(h, "%s\n", path); fclose(h); }
+   return 1;
 }

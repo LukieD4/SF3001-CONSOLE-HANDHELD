@@ -23,6 +23,10 @@ The console's clock (1.2): set when the card is found, then every 30 seconds whi
 
 ## Passcode (1.3)
 
-The Card page sets, changes and turns off the passcode of the console's 18+ lock (`setLock`). The app itself has no lock. It only writes on the same strict terms as the clock, and only when the menu on the card has the lock. Test: `test/passcode.py`.
+The Card page sets, changes and turns off the passcode of the console's Parental controls (`setLock`), and shows which age is chosen there. The age itself is chosen on the console. The app itself has no lock.
+
+Who may open films, books, photos, recordings and music is decided here (`setMarks`, `menu/flags.txt`): right-click, or the question at upload when a passcode is set. The console rates games itself. A mark wins over what a file says by itself (18+ in its name, the rating inside a PDF, the game of a screenshot); those rules are the console's own `port/front/level.h`, built into both. Renaming and deleting in the app keep the marks right; renaming in Explorer loses them. Test: `test/marks.py`.
+
+It only writes on the same strict terms as the clock, and only when the menu on the card has the lock. Test: `test/passcode.py`.
 
 Texts in the app are short on purpose: say what a button does, not how it works. The clock is only mentioned when it could not be set.

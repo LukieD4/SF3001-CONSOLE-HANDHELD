@@ -20,8 +20,8 @@ enum Kind { SHOTS, PHOTOS, RECS, SONGS, FILMS, BOOKKIND, KINDS };
 struct KindInfo { const wchar_t *name, *dirs[5], *ext; Section section; };
 extern const KindInfo kindInfo[KINDS];      // the same folders and file types as the console's port/front/lists.h
 
-struct Entry { wstring path, name, folder, ext; Kind kind; unsigned long long size; long long time; };
-struct CardInfo { wstring root; unsigned long long free = 0, total = 0; wstring theme = L"Ocean"; bool sound = true, lock = false; };
+struct Entry { wstring path, name, folder, ext; Kind kind; unsigned long long size; long long time; int own = -1, level = -1; };      // own: what the file says by itself, level: what counts. 0 everyone, 1 teens, 2 18+, -1 not said
+struct CardInfo { wstring root; unsigned long long free = 0, total = 0; wstring theme = L"Ocean"; bool sound = true, lock = false, flags = false /* its menu follows our marks */; wstring age; /* the console's Parental controls, "" when its menu has none */ };
 
 // ---- files.cpp
 wstring findCard(const wstring &wanted);                    // "F:\" or "" when there is none
@@ -37,7 +37,7 @@ wstring errorText(DWORD code);
 enum Make { AS_IS, PICTURE, SONG, FILM, COMIC };              // what has to be done to a file before the console can use it well
 struct Pool;                                                // web.cpp: a pool that was looked up
 struct Item { wstring from, dir, name; unsigned long long size = 0, guess = 0; Make make = AS_IS; bool must = false; vector<wstring> pages; std::shared_ptr<Pool> pool; bool fit = true; };      // name: with its ending as it was; guess: size once made smaller
-struct Plan { vector<Item> items; int same = 0, skipped = 0; wstring firstSkipped; int count[KINDS] = {}; int bigFilms = 0, bigPictures = 0, bigComics = 0; unsigned long long full = 0, less = 0; vector<wstring> comic; wstring comicName; };
+struct Plan { vector<Item> items; int same = 0, skipped = 0; wstring firstSkipped; int count[KINDS] = {}; int bigFilms = 0, bigPictures = 0, bigComics = 0; unsigned long long full = 0, less = 0; vector<wstring> comic; wstring comicName, root; int level = -1; };      // level: how the new files are marked on the card root
 Plan planUpload(const wstring &root, const vector<wstring> &paths, bool inBooks);      // slow for films: not on the window's thread
 Plan planSave(const vector<wstring> &paths, const wstring &folder);
 Plan planBackup(const wstring &root, const wstring &folder);
@@ -46,15 +46,22 @@ struct Progress { std::atomic<bool> busy{false}, cancel{false}; std::atomic<unsi
 extern Progress progress;
 bool startJob(Plan plan, wstring say);                      // say: "%d file%s uploaded" and so on
 bool freeEnough(const wstring &folder, unsigned long long need, wstring &why);
-wstring renameEntry(const Entry &e, const wstring &name);   // "" when it worked, else why not
+wstring renameEntry(const wstring &root, const Entry &e, const wstring &name);   // "" when it worked, else why not
 DWORD cardSerial(const wstring &root);                      // 0 for a folder
 wstring cardIsOurs(const wstring &root, DWORD serial);      // "" when it is certainly the same removable card with our menu, else why not
 wstring setConsoleClock(const wstring &root, DWORD serial); // "" when set, else why not. Only on a removable card that is certainly ours
 bool lockKnown(const wstring &root);                        // does the menu on the card have the 18+ lock?
 wstring setLock(const wstring &root, DWORD serial, const wstring &pin);      // four digits, or "" to turn the lock off. "" when done, else why not
+typedef vector<std::pair<wstring, int>> Marks;              // full path, level; -1 takes the mark away
+wstring setMarks(const wstring &root, DWORD serial, const Marks &m);      // menu/flags.txt. "" when done, else why not
 extern bool folderCards;                                    // tests only: a folder may stand in for a card
 bool ejectCard(const wstring &root, wstring &why);
 wstring workFolder();                                       // on the PC, for things being made
+
+// ---- level.cpp
+std::string utf8(const wstring &w);
+void levelsBegin(const wstring &root);
+int levelOwn(const wstring &root, const wstring &path);      // by the console's own rules. One thread at a time
 
 // ---- convert.cpp. All give "" when it worked, else why not. part: how far, 0..1
 typedef std::function<void(double)> Part;

@@ -59,12 +59,13 @@ static void full_take(uint64_t now, uint64_t next)      /* the worker's answer, 
 }
 static int viewer(int i, int own)
 {
-   int show = 0, zoom = 0, dirty = 1, dir = 1, had = -1, moving = 0; uint32_t told = now_ms(), turned = told, asked = told; float x = 0, y = 0, z = 1, tz = 1, tx = 0, ty = 0; char b[300], c[340], d[40]; uint64_t have = 0; int photos = !strcmp(album_kind->kind, "photos");
+   int show = 0, zoom = 0, dirty = 1, dir = 1, had = -1, moving = 0; uint32_t told = now_ms(), turned = told, asked = told; float x = 0, y = 0, z = 1, tz = 1, tx = 0, ty = 0; char b[300], c[340], d[40]; uint64_t have = 0; char seen[900] = ""; int photos = !strcmp(album_kind->kind, "photos");
    while (!stop && list.n)
    {
       uint32_t t = now_ms(), k = upkeep(keys(UP | DOWN | LEFT | RIGHT | L1 | R1), !show); int by = 0, fw, fh, bars, f, n, w, h, other; float v; uint64_t key, next = 0; small_t *s;
       if (new_shots()) { i = list_again(i); dirty = 1; told = t; }
-      if (k & BTN_B || lock_keeps(list.f[i].path)) { play(SND_BACK); break; }
+      if (k & BTN_B || (strcmp(seen, list.f[i].path) && lock_keeps(list.f[i].path))) { play(SND_BACK); break; }      /* one that is open stays open when the time is up */
+      snprintf(seen, sizeof(seen), "%s", list.f[i].path);
       if (k & BTN_A) { zoom = (zoom + 1) % 4; play(SND_MOVE); } if (k & BTN_Y) { show = !show; turned = t; told = t; zoom = 0; play(SND_OPEN); }
       if (k & BTN_X && own) { if (remove_file(i)) { if (i >= list.n) i = list.n - 1; if (!list.n) break; } dirty = 1; told = t; }
       if (k & (L1 | R1) || (!zoom && k & (LEFT | RIGHT))) by = k & (R1 | RIGHT) ? 1 : -1;
@@ -138,12 +139,13 @@ static int album(const char *kind)
    {
       uint32_t press = upkeep(keys(UP | DOWN | LEFT | RIGHT | L1 | R1), 1), t = now_ms(); int was, row, first, last; float to;
       if (new_shots()) { sel = list_again(sel); dirty = 1; }
+      { static int shut_was; int shut = lock_shut(); if (shut != shut_was) { shut_was = shut; dirty = 1; } }      /* the time is up: the padlocks come back */
       was = sel; if (press) moved = t;
       if (press & BTN_B) { play(SND_BACK); break; }
       if (press & LEFT) sel--; if (press & RIGHT) sel++; if (press & UP && sel >= ACROSS) sel -= ACROSS; if (press & DOWN) sel = sel + ACROSS < list.n ? sel + ACROSS : sel / ACROSS < (list.n - 1) / ACROSS ? list.n - 1 : sel; if (press & L1) sel -= ACROSS * DOWN_; if (press & R1) sel += ACROSS * DOWN_;
       if (sel >= list.n) sel = list.n - 1; if (sel < 0) sel = 0;      /* also when there is nothing left */
       if (sel != was) { play(SND_MOVE); dirty = 1; }
-      if (press & (BTN_A | BTN_X) && list.n && lock_keeps(list.f[sel].path)) { if (!lock_ask(5200, caption(sel, b, sizeof(b)))) press = 0; key_held = 0xffff; idle_at = moved = now_ms(); dirty = 2; }
+      if (press & (BTN_A | BTN_X) && list.n && lock_keeps(list.f[sel].path)) { if (!lock_ask(5200, lock_veils(list.f[sel].path) ? VEILED : caption(sel, b, sizeof(b)), list.f[sel].path)) press = 0; key_held = 0xffff; idle_at = moved = now_ms(); dirty = 2; }
       if (press & BTN_A && list.n) { play(SND_OPEN); if (recs) { pic_stop = 1; avi_play(list.f[sel].path); } else sel = viewer(sel, own); key_held = 0xffff; dirty = 2; moved = now_ms(); }
       if (press & BTN_X && own && list.n) { remove_file(sel); dirty = 2; }
       if (sel >= list.n) sel = list.n - 1; if (sel < 0) sel = 0;
@@ -161,11 +163,12 @@ static int album(const char *kind)
          int x = 27 + i % ACROSS * (TW + 16), y = 62 + (int)((i / ACROSS - top) * (TH + 14)); small_t *s; int shut = lock_keeps(list.f[i].path); float in = clampf((H - 44 - y) / 60.f, 0, 1); if (y < 20 || y > H - 50) continue;
          if (y + TH > H - 44) in *= .4f;
          if (i == sel) fill(x - 5, y - 5, TW + 10, TH + 10, 8, .95f, WHITE_INK);
-         s = shut ? NULL : small_have(key_of(&list.f[i])); if (!s || s->bad) fill(x, y, TW, TH, 0, i == sel ? 1 : .5f, INK(16, 18, 26));
-         if (s && !s->bad) small_draw(s->px, x, y, i == sel ? 1 : .86f * in); else stamp((shut ? ICON_LOCK : s ? ICON_INFO : recs ? ICON_CAMERA : ICON_PHOTO) + 1, x + TW / 2 - 20, y + TH / 2 - 20, .3f);
+         s = shut ? NULL : small_have(key_of(&list.f[i])); if (shut) { fill(x, y, TW, TH, 0, i == sel ? 1 : in, 0); text(FONT_SMALL, VEILED, x + (TW - width(FONT_SMALL, VEILED)) / 2, y + TH / 2 - 9, in, 0); continue; }      /* white on black, whatever it is */
+         if (!s || s->bad) fill(x, y, TW, TH, 0, i == sel ? 1 : .5f, INK(16, 18, 26));
+         if (s && !s->bad) small_draw(s->px, x, y, i == sel ? 1 : .86f * in); else stamp((s ? ICON_INFO : recs ? ICON_CAMERA : ICON_PHOTO) + 1, x + TW / 2 - 20, y + TH / 2 - 20, .3f);
          if (recs && s && !s->bad) { clocked(s->len, d); fill(x + TW - width(FONT_SMALL, d) - 18, y + TH - 26, width(FONT_SMALL, d) + 12, 20, 6, .7f, 0); text(FONT_SMALL, d, x + TW - width(FONT_SMALL, d) - 12, y + TH - 25, 1, 0); }
       }
-      if (list.n) { char e[380]; caption(sel, b, sizeof(b)); short_date(list.f[sel].when, d); snprintf(e, sizeof(e), "%s%s%s", b, *d ? "    " : "", d); shade = .6f; text(FONT_SMALL, e, 24, H - 32, .95f, 480); shade = 0; }
+      if (list.n) { char e[380]; caption(sel, b, sizeof(b)); short_date(list.f[sel].when, d); if (lock_veils(list.f[sel].path)) snprintf(b, sizeof(b), VEILED), *d = 0; snprintf(e, sizeof(e), "%s%s%s", b, *d ? "    " : "", d); shade = .6f; text(FONT_SMALL, e, 24, H - 32, .95f, 480); shade = 0; }
       help(!list.n ? "B  Back" : own ? "A  Open      X  Delete      B  Back" : "A  Open      B  Back"); screen_show(); dirty = dirty == 2 ? 1 : 0;
    }
    job_end(); return 0;

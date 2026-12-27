@@ -26,6 +26,7 @@ https://github.com/user-attachments/assets/3178a70f-f6e9-4119-af0c-4fed4996734e
 
 - RetroArch (GPL 3 or later) and PCSX ReARMed (GPL 2 or later), with our changes to them in `port/files`, `port/apply.py`, `port/colour` and `port/apply_psx.py`. Exact versions: `release/sources.txt`
 - stb_image, stb_vorbis, dr_flac, dr_mp3 (public domain or MIT), in `port/media/third`, and the Adobe Glyph List (BSD) in `port/media/names.h`
+- The list of game ratings, `port/front/ratings.txt` (CC BY-SA 4.0), made from [libretro-database](https://github.com/libretro/libretro-database) and Wikidata
 - Fonts: Bitstream Vera and DejaVu, with their licences beside them
 
 </details>

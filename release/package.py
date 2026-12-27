@@ -8,7 +8,7 @@ build = int(re.search(r'BUILD (\d+)', (W / 'port/build_number.h').read_text())[1
 files = {      # on the card : from. The menu itself comes last: its number says which version the card has
     'retroarch/cores/pcsx_rearmed_libretro.so': B / 'cores/pcsx_rearmed_libretro.so', 'retroarch/info/pcsx_rearmed_libretro.info': W / 'port/card/pcsx_rearmed_libretro.info',
     'cubegm/cores/libemu_vrt.so': B / 'launcher/libemu_vrt.so', 'rootfs/usr/lib/osd.so': B / 'osd/osd.so', 'retroarch/retroarch': B / 'retroarch',
-    'retroarch/menu/systems.txt': W / 'port/front/systems.txt', 'retroarch/menu/Vera-licence.txt': W / 'port/front/Vera-licence.txt', **{f'retroarch/menu/fonts/{f.name}': f for f in sorted((W / 'port/media/fonts').iterdir())},
+    'retroarch/menu/systems.txt': W / 'port/front/systems.txt', 'retroarch/menu/ratings.txt': W / 'port/front/ratings.txt', 'retroarch/menu/Vera-licence.txt': W / 'port/front/Vera-licence.txt', **{f'retroarch/menu/fonts/{f.name}': f for f in sorted((W / 'port/media/fonts').iterdir())},
     'retroarch/menu/record': B / 'record/record', 'retroarch/menu/media': B / 'media/media', 'retroarch/start.sh': W / 'port/launcher/start.sh', 'retroarch/menu/front': B / 'front/front'}
 data = {k: v.read_bytes() for k, v in files.items()}
 for k in files:

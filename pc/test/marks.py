@@ -1,0 +1,34 @@
+"""marks.py : who may open what: marking, uploading, renaming and deleting. Leaves build/lock/flags.txt for the console's own test (test/golock.sh)"""
+import sys, shutil, subprocess, time
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).parent)); from drive import *
+sys.stdout.reconfigure(encoding='utf-8'); P = Path(__file__).resolve().parents[2]; D = P / 'build/pc/try-marks'; shutil.rmtree(D, ignore_errors=True); D.mkdir(parents=True); bad = 0; ALT, AGE, MARK = 25, 8, 30
+def ok(n, v, x=''): global bad; bad += not v; print('pass' if v else 'FAIL', n, x if not v else '', flush=True)
+subprocess.run([sys.executable, str(P / 'test/lock_card.py'), str(D / 'card')], check=True); K = D / 'card'; M = K / 'retroarch/menu'; (K / 'cubegm').mkdir(); shutil.copy(P / 'build/lock/front', M / 'front'); shutil.copy(P / 'port/front/ratings.txt', M); F = M / 'flags.txt'
+(K / 'retroarch/recordings').mkdir(); (K / 'retroarch/recordings/Silent Hill (Europe) 2026-12-26 20.31.05.avi').write_bytes(b'x'); pin = (M / 'lock.txt').read_bytes()
+def flags(): return dict((l.split('\t')[1], int(l.split('\t')[0])) for l in F.read_text('utf-8').splitlines()) if F.exists() else {}
+def levels(): v = a.state(); return dict(zip(v['names'], v['levels']))
+def see(name):      # brings it into view with End or Home
+    for k in (35, 36, 0):
+        try: a.spot(ITEM, name=name); return
+        except KeyError: a.key(k); time.sleep(.6)
+def turn(name, what): see(name); a.click(ITEM, name=name); a.click(ITEM, name=name, right=True); a.click(M_ITEM, name=what); time.sleep(.15)
+def settled(): a.calm(); time.sleep(.25); a.calm()
+a = App(K, D / 'out', (1120, 860)); settled(); w = a.state(); v = sorted(zip(w['names'], w['levels'])); ok('photos by their names, screenshots by their game', [x for n, x in v] == [0, 2, 2, -1, 2, -1, 2, -1], v); time.sleep(.5); a.shot('album.png')
+a.click(GO, 3); time.sleep(.3); v = levels(); want = dict(zip('ABCDEFGHIJKLM', (2, 2, 1, 0, 2, -1, 2, 2, -1, -1, 2, 2, -1))); ok('books: the rating inside, or the name', {k[0]: x for k, x in v.items()} == want, v); ok('nothing written by looking', not F.exists())
+turn('F Nothing', 'Mark as Adult'); ok('marks a book', flags() == {'Books/F Nothing.pdf': 2} and levels()['F Nothing'] == 2 and a.state()['toast'] == 'Marked as Adult.', (flags(), a.state()['toast']))
+a.click(ITEM, name='F Nothing', right=True); v = a.state(); ok('ticks what it is', v['ticks'] == [0, 0, 0, 0, 0, 0, 1, 0], v['ticks']); a.shot('menu.png'); a.click(M_ITEM, name='Mark for everyone'); time.sleep(.1); ok('and takes it away', flags() == {} and levels()['F Nothing'] == 0, flags())
+turn('B Wide Rated', 'Mark for everyone'); ok('our mark wins over the rating inside', flags() == {'Books/B Wide Rated.pdf': 0}, flags()); turn('J 18 plush toys', 'Mark as Teen')
+a.click(GO, 1); time.sleep(.3); turn('One', 'Mark as Adult'); turn('Three', 'Mark as Teen'); time.sleep(.3); a.shot('music.png')
+a.click(GO, 2); time.sleep(.3); turn('Harbour', 'Mark as Adult'); time.sleep(.3); a.shot('films.png'); a.click(ITEM, name='Harbour'); a.key(113); a.type('Härbour 東京'); a.key(13); settled(); ok('a new name keeps its mark', flags().get('Movies/Härbour 東京.mp4') == 2 and 'Movies/Harbour.mp4' not in flags() and levels()['Härbour 東京'] == 2, flags())
+a.click(ITEM, name='Night 18+'); a.key(113); a.type('Night'); a.key(13); settled(); ok('also when 18+ goes from the name', flags().get('Movies/Night.mp4') == 2, flags()); a.click(ITEM, name='Night'); a.key(46); a.click(YES); settled(); ok('forgotten with the file', 'Movies/Night.mp4' not in flags(), flags())
+a.click(GO, 0); time.sleep(.3); see('c'); see('a'); a.click(ITEM, name='a'); a.click(ITEM, name='c', ctrl=True); a.click(ITEM, name='c', right=True); a.click(M_ITEM, name='Mark as Adult'); time.sleep(.15); ok('several at once', flags().get('Photos/a.png') == flags().get('Photos/c.png') == 2 and a.state()['toast'] == '2 files marked as Adult.', (flags(), a.state()['toast'])); turn('e', 'Mark as Teen')
+a.shot('album2.png')
+U = D / 'pc'; U.mkdir(); [shutil.copy(K / 'Photos/e.png', U / f'New {i}.png') for i in range(3)]; a.drop(U / 'New 0.png'); a.wait(lambda v: v['ask'] == AGE); time.sleep(.2); a.shot('ask.png'); v = a.state(); ok('asks at upload', v['title'] == 'Who may open this?' and not (K / 'Photos/New 0.png').exists(), v['title']); a.key(27); time.sleep(.2); ok('cancel uploads nothing', not (K / 'Photos/New 0.png').exists())
+a.drop(U / 'New 0.png'); a.wait(lambda v: v['ask'] == AGE); a.click(ALT, 2); settled(); ok('uploaded as 18+', (K / 'Photos/New 0.png').exists() and flags().get('Photos/New 0.png') == 2 and levels()['New 0'] == 2, flags()); a.drop(U / 'New 1.png', U / 'New 2.png'); a.wait(lambda v: v['ask'] == AGE); ok('for several', a.state()['title'] == 'Who may open these?'); a.key(13); settled(); ok('Enter is for everyone', (K / 'Photos/New 2.png').exists() and 'Photos/New 1.png' not in flags(), flags())
+shutil.copy(U / 'New 1.png', U / 'x'); (U / 'New 0.png').write_bytes((U / 'New 0.png').read_bytes() + b' '); a.drop(U / 'New 0.png'); a.wait(lambda v: v['ask'] == AGE); a.click(ALT, 1); settled(); ok('another one of that name', flags().get('Photos/New 0 (2).png') == 1 and flags().get('Photos/New 0.png') == 2, flags())
+see('c'); see('a'); a.click(ITEM, name='a'); a.click(ITEM, name='c', ctrl=True); a.click(ITEM, name='c', right=True); a.click(M_ITEM, name='Make a comic of these...'); a.key(65, ctrl=True); a.type('Both'); a.key(13); a.wait(lambda v: v['ask'] == AGE); a.shot('comic.png'); a.key(13); settled(); ok('a comic of 18+ pictures is 18+ unless told', flags().get('Books/Both.pdf') == 2, flags())
+(M / 'lock.txt').unlink(); a.cmd('look'); settled(); a.drop(U / 'x', U / 'New 0.png'); settled(); (U / 'Four.png').write_bytes((U / 'New 1.png').read_bytes()); a.drop(U / 'Four.png'); settled(); ok('no question without a passcode', a.state()['ask'] == 0 and (K / 'Photos/Four.png').exists()); a.click(GO, 0); time.sleep(.2); turn('Four', 'Mark as Adult'); ok('but says what is missing', 'Set a passcode' in a.state()['toast'], a.state()['toast']); a.shot('nopass.png'); (M / 'lock.txt').write_bytes(pin)
+keep = F.read_bytes(); (K / 'Photos/Four.png').unlink(); turn('e', 'Mark as Teen'); turn('e', 'Mark for everyone'); ok('files that are gone are forgotten', 'Photos/Four.png' not in flags() and 'Photos/e.png' not in flags(), flags()); turn('e', 'Mark as Teen')
+shutil.copy(F, P / 'build/lock/flags.txt'); ok('one tidy file', not list(M.glob('*.new')) and F.read_bytes().count(b'\r') == 0); ok('closes cleanly', a.close() == 0); print(F.read_text('utf-8'))
+b = (M / 'front').read_bytes().replace(b'flags.txt', b'fl_gs.txt'); (M / 'front').write_bytes(b); a = App(K, D / 'out'); settled(); a.click(ITEM, name='a', right=True); ok('nothing to mark with an older menu', not any(z[2].startswith('Mark ') for z in a.state()['zones'] if z[0] == M_ITEM)); a.close(); print('failed:', bad)

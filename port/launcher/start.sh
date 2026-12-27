@@ -60,7 +60,7 @@ fi
 	echo "== kernel log"; dmesg | tail -n 60
 	B=$RA/logs/battery.txt; [ -f $B ] && [ $(wc -c < $B) -gt 400000 ] && { tail -c 200000 $B > $B.new; mv $B.new $B; }
 } >> $LOG 2>&1 &
-[ "$1" = stock ] && exit 0
+[ "$1" = stock ] && [ ! -f $RA/menu/lock.txt ] && exit 0	# with a passcode our menu asks for it first
 echo 0 > /proc/sys/vm/mmap_min_addr	# lets the PlayStation core use address 0
 
 played() {	# for the menu: how long this game has run, and the time of day, which the console forgets without power
@@ -97,7 +97,7 @@ retro() {	# retro [emulator game]
 }
 
 cd $RA
-SHOW=boot
+SHOW=boot; [ "$1" = stock ] && SHOW=stock
 while :; do
 	rm -f /tmp/front_run
 	keep_logs

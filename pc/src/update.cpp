@@ -35,7 +35,7 @@ static void writeFile(const wstring &p, const vector<BYTE> &d)
 static wstring onDisk(const wstring &root, wstring p) { std::replace(p.begin(), p.end(), L'/', L'\\'); return root + p; }
 static bool allowed(const wstring &p)      // the only places an update may write to. Never games, saves, settings or the passcode
 {
-    if (p.find(L"..") != p.npos || p.find_first_of(L"\\:*?\"<>|") != p.npos || p.ends_with(L"/")) return false; for (auto n : { L"lock.txt", L"settings.txt", L"favourites.txt", L"recent.txt", L"played.txt", L"music.txt", L"light.txt", L"places.txt" }) if (p == wstring(L"retroarch/menu/") + n) return false;
+    if (p.find(L"..") != p.npos || p.find_first_of(L"\\:*?\"<>|") != p.npos || p.ends_with(L"/")) return false; for (auto n : { L"lock.txt", L"settings.txt", L"favourites.txt", L"recent.txt", L"played.txt", L"music.txt", L"light.txt", L"places.txt", L"parental.txt", L"allowed.txt", L"flags.txt" }) if (p == wstring(L"retroarch/menu/") + n) return false;
     if (p == L"retroarch/retroarch" || p == L"retroarch/start.sh") return true; for (auto d : { L"retroarch/menu/", L"retroarch/cores/", L"retroarch/info/", L"retroarch/boot/", L"rootfs/usr/lib/", L"rootfs/usr/bin/", L"cubegm/cores/" }) if (p.starts_with(d) && p.size() > wcslen(d)) return true; return false;
 }
 

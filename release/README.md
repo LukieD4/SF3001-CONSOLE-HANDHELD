@@ -17,7 +17,7 @@ A number that is already released is refused.
 | `SF3001-firmware.zip` | Our programs for the card, for cards that already have SF3001. Not a first installation |
 | `update.json` | What the PC app reads: numbers, sizes and SHA-256 of every file |
 
-Never in it: games, saves, settings, the passcode, and factory programs. The battery and volume pictures live inside the factory's `cubevol`, so they are published as `cubevol.patch`, which has only our own bytes. The PC app applies it to the copy on the card (`cubevol.py` describes the format).
+Never in it: games, saves, settings, the passcode, the choices made in Parental controls, and factory programs. The battery and volume pictures live inside the factory's `cubevol`, so they are published as `cubevol.patch`, which has only our own bytes. The PC app applies it to the copy on the card (`cubevol.py` describes the format).
 
 ## How the PC app updates (`pc/src/update.cpp`)
 

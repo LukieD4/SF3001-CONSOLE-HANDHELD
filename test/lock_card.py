@@ -18,6 +18,10 @@ songs = sorted(f for f in (S / 'Music').rglob('*') if f.suffix in ('.mp3', '.ogg
 for n, f in zip(('One', 'Two NSFW', 'Three'), songs): shutil.copy(f, C / 'Music' / (n + f.suffix))
 for i, n in enumerate(('a.png', 'b 18+.png', 'c.png', 'NSFW/d.png', 'e.png')): im = Image.new('RGB', (640, 360), ((40, 90, 160), (200, 30, 30), (40, 150, 90), (200, 30, 30), (170, 120, 40))[i]); ImageDraw.Draw(im).text((300, 170), n); im.save(C / "Photos" / n); os.utime(C / "Photos" / n, (1790000000 - i * 90000,) * 2)
 (C / 'PS/Game 18+.cue').write_text('x')
+for n in ('Crash Bandicoot 2.iso', 'Ridge Racer 1.iso', 'Tekken 3 (USA).cue', 'Silent Hill (Europe) (En,Fr,De,Es,It).cue', 'My Home Brew.iso', 'Another Unknown.iso', 'Resident Evil 2 (USA) (Disc 1).cue'): (C / 'PS' / n).write_text('x')      # safe, safe, questionable, explicit, no rating twice, explicit
+for n in ('Silent Hill (Europe) 2026-12-26 20.31.05.png', 'Crash Bandicoot 2 2026-12-26 20.31.05.png'): Image.new('RGB', (640, 480), (90, 60, 40)).save(C / 'retroarch/screenshots' / n)
+(C / 'retroarch/menu/favourites.txt').write_text(''.join(f'pcsx_rearmed_libretro.so\t/mnt/sdcard/PS/{n}\n' for n in ('My Home Brew.iso', 'Silent Hill (Europe) (En,Fr,De,Es,It).cue', 'Crash Bandicoot 2.iso')), newline='\n')
+(C / 'retroarch/menu/recent.txt').write_text(''.join(f'pcsx_rearmed_libretro.so\t/mnt/sdcard/PS/{n}\n' for n in ('Another Unknown.iso', 'Ridge Racer 1.iso')), newline='\n')
 h0 = salt = bytes(range(16)); h = hashlib.sha256(salt + b'0459').digest()
 for _ in range(4000): h = hashlib.sha256(h + salt + b'0459').digest()
 (C / 'retroarch/menu/lock.txt').write_bytes(b'1 4000 %s %s\n' % (salt.hex().encode(), h.hex().encode()))

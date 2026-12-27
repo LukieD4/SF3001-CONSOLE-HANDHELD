@@ -2,6 +2,7 @@
  *   front [boot] [failed]     boot = play the start-up, failed = say that the last game did not start
  *   front media [failed]      back from the media program: go to where it was started
  *   front off                 say that the console did not restart
+ *   front stock               Select was held: to the original menu, after the passcode if there is one
  * Leaves with 10 = start what /tmp/front_run says (emulator, then game), 11 = open RetroArch, 12 = original menu, 13 = restart, 14 = start the media program with /tmp/front_run (kind, then file).
  * The panel is on its side: picture (x, y) is at frame[x * 480 + 479 - y], so everything is drawn column by column. */
 #include "ui.h"
@@ -47,18 +48,21 @@ static void played_begin(void)      /* start.sh notes the time of the running ga
 }
 
 /* ---- what is in the menu */
-typedef struct { char *title, *note, *path; int icon, act, sys, lock; } item_t;
-typedef struct { char name[32]; int icon, count, room, sel; float at; item_t *it; } col_t;
-enum { PLAY, THEME, SOUND, INTRO, ABOUT, RETRO, STOCK, DETAIL, RESUME, NAP, OFF, LIGHT, LOWP, CLOCK, CHECK, LUCKY, MEDIA, TUNES, TUNEVOL, TOUR };
+typedef struct { char *title, *note, *path; int icon, act, sys, lock, veil, own /* its icon without the padlock */; } item_t;
+typedef struct { char name[32]; int icon, count, room, sel, hid; float at; item_t *it; } col_t;
+enum { PLAY, THEME, SOUND, INTRO, ABOUT, RETRO, STOCK, DETAIL, RESUME, NAP, OFF, LIGHT, LOWP, CLOCK, CHECK, LUCKY, MEDIA, TUNES, TUNEVOL, TOUR, GUARD };
 enum { NONE, E_LIGHT, E_CLOCK, E_CHECK, E_TUNE };
 static struct { char name[32], core[64], ext[96], dirs[96]; int icon; } sys[24]; static int systems;
 static col_t cols[32]; static int ncols, cur; static col_t *recent, *favs; static float cur_at; static int first_sys;
 static item_t *add(col_t *c, const char *title, const char *note, const char *path, int icon, int act, int s)
 {
    item_t *i; if (c->count == c->room) { item_t *n = realloc(c->it, (c->room = c->room ? c->room * 2 : 16) * sizeof(item_t)); if (!n) exit(1); c->it = n; }
-   i = &c->it[c->count++]; i->title = strdup(title); i->note = strdup(note ? note : ""); i->path = path ? strdup(path) : NULL; i->icon = icon; i->act = act; i->sys = s; i->lock = 0; return i;
+   i = &c->it[c->count++]; i->title = strdup(title); i->note = strdup(note ? note : ""); i->path = path ? strdup(path) : NULL; i->icon = i->own = icon; i->act = act; i->sys = s; i->lock = i->veil = 0; return i;
 }
 static col_t *column(const char *name, int icon) { col_t *c = &cols[ncols++]; memset(c, 0, sizeof(*c)); snprintf(c->name, sizeof(c->name), "%s", name); c->icon = icon; return c; }
+/* every game, also the hidden ones, for the Parental controls (guard.h) */
+typedef struct { char *path, *title; int sys; } every_t; static every_t *every; static int nevery, every_room, hidden;
+static void every_add(const char *path, const char *title, int s) { if (!lk.on) return; if (nevery == every_room) { void *q = realloc(every, (every_room = every_room ? every_room * 2 : 128) * sizeof(every_t)); if (!q) return; every = q; } every[nevery].path = strdup(path); every[nevery].title = strdup(title); every[nevery++].sys = s; }
 static int ext_rank(const char *file, const char *exts)      /* 1 = best, 0 = not a game */
 {
    const char *dot = strrchr(file, '.'), *p = exts; int n = 1; size_t len; if (!dot || !(len = strlen(++dot))) return 0;
@@ -106,11 +110,16 @@ static void games(int s)
    snprintf(core, sizeof(core), HOME "cores/%s", sys[s].core); if (access(core, R_OK) || ncols > 28) return;
    c = column(sys[s].name, sys[s].icon); snprintf(dirs, sizeof(dirs), "%s", sys[s].dirs);
    for (p = strtok_r(dirs, " ", &save); p; p = strtok_r(NULL, " ", &save)) { char d[128]; snprintf(d, sizeof(d), CARD "%s", p); scan(c, d, s, 1); }
-   if (!c->count) { ncols--; return; }
+   if (!c->count) { free(c->it); ncols--; return; }
    sort_ext = sys[s].ext; qsort(c->it, c->count, sizeof(item_t), by_name);
    for (i = 1, n = 1; i < c->count; i++)      /* the same game as .cue and .bin: keep the better one */
    { item_t *a = &c->it[n - 1], *b = &c->it[i]; int k = stem_len(b->path); if (stem_len(a->path) == k && !strncmp(a->path, b->path, k)) continue; c->it[n++] = *b; }
    c->count = n;
+   for (i = n = 0; i < c->count; i++)
+   {
+      item_t *a = &c->it[i]; int v; every_add(a->path, a->title, s); if (age) { v = age_game(a->path, sys[s].name); if (age_hides(a->path, v)) { free(a->title); free(a->note); free(a->path); hidden++; continue; } a->lock = age_over(v) && fine_find(a->path) < 0 ? v : 0; } c->it[n++] = *a;
+   }
+   if (!(c->count = n)) { free(c->it); ncols--; }
 }
 static void read_systems(void)
 {
@@ -137,27 +146,28 @@ static void load_settings(void)
 }
 #define RECENT 12
 static int core_index(const char *n) { int k; for (k = 0; k < systems; k++) if (!strcmp(sys[k].core, n)) return k; return -1; }
+static char rest[2][72 * 900];      /* lines of Favourites and Recent that are hidden now: they stay in the files */
 static void load_recent(col_t *c, const char *file, int most)
 {
-   char l[900], *p; FILE *h = fopen(file, "r"); if (!h) return;
-   while (c->count < most && fgets(l, sizeof(l), h)) { l[strcspn(l, "\r\n")] = 0; if ((p = strchr(l, '\t'))) { int s; *p++ = 0; if ((s = core_index(l)) >= 0 && !access(p, R_OK)) { add_game(c, p, s); c->it[c->count - 1].icon = sys[s].icon; } } }
+   char l[900], *p, *keep = rest[c == recent]; size_t k = 0; int v = 0; FILE *h = fopen(file, "r"); if (!h) return;
+   *keep = 0; while (c->count + c->hid < most && fgets(l, sizeof(l), h)) { l[strcspn(l, "\r\n")] = 0; if ((p = strchr(l, '\t'))) { int s; *p++ = 0; if ((s = core_index(l)) >= 0 && !access(p, R_OK)) { if (age && (v = age_game(p, sys[s].name), age_hides(p, v))) { k += snprintf(keep + k, sizeof(rest[0]) - k, "%s\t%s\n", l, p); c->hid++; continue; } add_game(c, p, s); c->it[c->count - 1].icon = c->it[c->count - 1].own = sys[s].icon; c->it[c->count - 1].lock = age && age_over(v) && fine_find(p) < 0 ? v : 0; } } }
    fclose(h);
 }
 static void remember(const item_t *g)
 {
-   static char b[RECENT * 900]; int i, n = 1, k = snprintf(b, sizeof(b), "%s\t%s\n", sys[g->sys].core, g->path);
+   static char b[RECENT * 1800]; int i, n = 1, k = snprintf(b, sizeof(b), "%s\t%s\n", sys[g->sys].core, g->path);
    for (i = 0; i < recent->count && n < RECENT; i++) if (strcmp(recent->it[i].path, g->path)) { k += snprintf(b + k, sizeof(b) - k, "%s\t%s\n", sys[recent->it[i].sys].core, recent->it[i].path); n++; }
-   save_file("recent.txt", b);
+   snprintf(b + k, sizeof(b) - k, "%s", rest[1]); save_file("recent.txt", b);
 }
 #define MOST_FAVS 60
 static int fav_index(const char *path) { int i; for (i = 0; i < favs->count; i++) if (!strcmp(favs->it[i].path, path)) return i; return -1; }
 static int fav_toggle(const item_t *g)      /* 1 added, 0 removed, -1 full */
 {
-   static char b[MOST_FAVS * 900]; int i = fav_index(g->path), k = 0, added = i < 0;
-   if (added) { if (favs->count >= MOST_FAVS) return -1; { char *p = strdup(g->path); int s = g->sys; add_game(favs, p, s); favs->it[favs->count - 1].icon = sys[s].icon; free(p); } }
+   static char b[MOST_FAVS * 1800]; int i = fav_index(g->path), k = 0, added = i < 0;
+   if (added) { if (favs->count + favs->hid >= MOST_FAVS) return -1; { char *p = strdup(g->path); int s = g->sys, shut = g->lock, veil = g->veil; item_t *n; add_game(favs, p, s); n = &favs->it[favs->count - 1]; n->own = sys[s].icon; n->lock = shut; n->veil = veil; n->icon = shut && lock_shut() ? ICON_LOCK : n->own; free(p); } }
    else { memmove(favs->it + i, favs->it + i + 1, (--favs->count - i) * sizeof(item_t)); if (favs->sel >= favs->count) favs->sel = favs->count ? favs->count - 1 : 0; }
    *b = 0; for (i = 0; i < favs->count; i++) k += snprintf(b + k, sizeof(b) - k, "%s\t%s\n", sys[favs->it[i].sys].core, favs->it[i].path);
-   save_file("favourites.txt", b); return added;
+   snprintf(b + k, sizeof(b) - k, "%s", rest[0]); save_file("favourites.txt", b); return added;
 }
 /* two brightnesses: the usual one, and the one of low power mode. The message service keeps them (light.txt); light= in settings.txt is for a console without it */
 static int set_cap = 28;
@@ -172,17 +182,18 @@ static const char *clock_note(void)
 static void setting_names(void)
 {
    int i; item_t *t = cols[0].it;
-   for (i = 0; i < cols[0].count; i++) { const char *v = t[i].act == THEME ? themes[set_theme].name : t[i].act == SOUND ? set_sound ? "On" : "Off" : t[i].act == INTRO ? set_intro ? "On" : "Off" : t[i].act == DETAIL ? set_fast ? "Fast: half the lines, smoother in heavy games" : "Full: every line, best picture" : t[i].act == LIGHT ? level_note() : t[i].act == TUNEVOL ? tune_note() : t[i].act == CLOCK ? clock_note() : t[i].act == LOWP ? set_low == 1 ? "On" : set_low == 2 ? "Off" : osd.low ? "Automatic: on now" : "Automatic: at 10%, or when the battery drains fast" : t[i].act == TUNES ? set_music == 0 ? "On: a song that is playing goes on in games" : set_music == 1 ? "Softly: behind the sound of the game" : "Off: a song waits until the game is closed" : t[i].act == RESUME ? set_resume ? "On: games open where you closed them" : "Off: games start from the beginning" : NULL; if (v) { free(t[i].note); t[i].note = strdup(v); } }
+   for (i = 0; i < cols[0].count; i++) { const char *v = t[i].act == THEME ? themes[set_theme].name : t[i].act == SOUND ? set_sound ? "On" : "Off" : t[i].act == INTRO ? set_intro ? "On" : "Off" : t[i].act == DETAIL ? set_fast ? "Fast: half the lines, smoother in heavy games" : "Full: every line, best picture" : t[i].act == LIGHT ? level_note() : t[i].act == TUNEVOL ? tune_note() : t[i].act == CLOCK ? clock_note() : t[i].act == LOWP ? set_low == 1 ? "On" : set_low == 2 ? "Off" : osd.low ? "Automatic: on now" : "Automatic: at 10%, or when the battery drains fast" : t[i].act == TUNES ? set_music == 0 ? "On: a song that is playing goes on in games" : set_music == 1 ? "Softly: behind the sound of the game" : "Off: a song waits until the game is closed" : t[i].act == GUARD ? !lk.on ? "Set a passcode in the PC app first" : age == AGE_OPEN ? "Unlocked" : age == AGE_CHILD ? "Child: safe only" : age == AGE_TEEN ? "Teen: up to questionable" : "Adult: explicit asks the passcode" : t[i].act == RESUME ? set_resume ? "On: games open where you closed them" : "Off: games start from the beginning" : NULL; if (v) { free(t[i].note); t[i].note = strdup(v); } }
 }
 /* ---- pictures, music, films and books: the media program shows them, the menu only lists them. it->sys: which kind */
 static struct { double at; char *path; char extra[24]; } *stops; static int nstops;      /* where films and books were left, from the media program's own list */
 static void stops_read(void) { char l[1000], *p; void *n; FILE *h = fopen(MINE "places.txt", "r"); if (!h) return; while (nstops < 300 && fgets(l, sizeof(l), h)) { l[strcspn(l, "\r\n")] = 0; if ((p = strchr(l, '\t')) && (n = realloc(stops, (nstops + 1) * sizeof(*stops)))) { stops = n; stops[nstops].at = atof(l); stops[nstops++].path = strdup(p + 1); } } fclose(h); }
+static int music_was = -2;
 static int music_row(void)      /* the first line of the Music column while there is a player. 1 = something changed */
 {
-   static uint32_t song; static int on = -2; int i, now_on = music_there() ? mus->on != 0 : -1; char b[400]; item_t *t = NULL;
+   static uint32_t song; int on = music_was, i, now_on = music_there() ? mus->on != 0 : -1; char b[400]; item_t *t = NULL;
    for (i = 0; i < ncols && !t; i++) if (cols[i].icon == ICON_NOTE && cols[i].count && cols[i].it[0].icon == ICON_NOTE) t = &cols[i].it[0];
    if (!t || (now_on == on && (now_on < 0 || song == mus->song))) return 0;
-   on = now_on; if (on >= 0) song = mus->song; free(t->title); free(t->note); if (on < 0) { free(t->path); t->path = NULL; t->title = strdup("Nothing is playing"); t->note = strdup("Choose a song below"); return 1; }
+   on = music_was = now_on; if (on >= 0) song = mus->song; free(t->title); free(t->note); if (on < 0) { free(t->path); t->path = NULL; t->title = strdup("Nothing is playing"); t->note = strdup("Choose a song below"); return 1; }
    t->title = strdup(mus->title); snprintf(b, sizeof(b), "%s%s%s", on ? "Now playing" : "Paused", *mus->artist ? "  -  " : "", mus->artist); t->note = strdup(b); return 1;
 }
 static void media_col(const char *kind, int icon)
@@ -192,15 +203,17 @@ static void media_col(const char *kind, int icon)
    if (song && l.n) { snprintf(note, sizeof(note), "%d song%s, in any order", l.n, l.n == 1 ? "" : "s"); add(c, "Play all", note, "*", ICON_PLAY, MEDIA, at); }
    for (i = 0; i < l.n; i++)
    {
-      const char *f = l.f[i].path, *s = strrchr(f, '/') + 1, *d = strrchr(f, '.'); snprintf(b, sizeof(b), "%s", s); if ((p = strrchr(b, '.'))) *p = 0; *note = 0;
+      const char *f = l.f[i].path, *s = strrchr(f, '/') + 1, *d = strrchr(f, '.'); int v = age ? age_file(f) : 0; snprintf(b, sizeof(b), "%s", s); if ((p = strrchr(b, '.'))) *p = 0; *note = 0;
       if (song || film) { const char *q = s - 1; while (q > f && q[-1] != '/') q--; if (strchr(f + sizeof(CARD) - 1, '/') < s - 1) snprintf(note, sizeof(note), "%.*s", (int)(s - 1 - q), q); } else { snprintf(note, sizeof(note), "%.8s", d + 1); for (p = note; *p; p++) *p = toupper((uint8_t)*p); }
       for (j = 0; j < nstops; j++) if (!strcmp(stops[j].path, f)) { size_t z = strlen(note); int t = (int)stops[j].at; if (z) z += snprintf(note + z, sizeof(note) - z, "  -  "); if (film) snprintf(note + z, sizeof(note) - z, "goes on at %d:%02d:%02d", t / 3600, t / 60 % 60, t % 60); else if (in_list(f, "pdf")) snprintf(note + z, sizeof(note) - z, "page %d", t + 1); else snprintf(note + z, sizeof(note) - z, "started"); break; }
-      { item_t *n = add(c, b, note, f, 0, MEDIA, at); n->lock = lock_is(f); } free(l.f[i].path);
+      { item_t *n = add(c, b, note, f, 0, MEDIA, at); n->lock = age_over(v) ? v : 0; } free(l.f[i].path);
    }
    free(l.f);
 }
-static int locked;      /* how many files are behind the 18+ lock (lock.h) */
-static void lock_marks(void) { int i, k, shut = lock_shut(); for (locked = i = 0; i < ncols; i++) for (k = 0; k < cols[i].count; k++) if (cols[i].it[k].lock) { cols[i].it[k].icon = shut ? ICON_LOCK : 0; locked++; } }
+static int locked;      /* how many things have a padlock (lock.h) */
+static void lock_marks(void) { int i, k, shut = lock_shut(); for (locked = i = 0; i < ncols; i++) for (k = 0; k < cols[i].count; k++) if (cols[i].it[k].lock) { item_t *t = &cols[i].it[k]; t->icon = shut ? ICON_LOCK : t->own; t->veil = shut && t->lock == 2; locked++; } }
+static const char *title(const item_t *t) { return t->veil ? VEILED : t->title; }      /* what anyone may read */
+static const char *note_(const item_t *t) { return t->veil ? "Adult" : t->note; }
 static void album_col(void)
 {
    static const int icon[] = { ICON_CAMERA, ICON_PHOTO, ICON_FILM }; static const char *const none[] = { "None yet: press R2 + Start, also in a game", "Put pictures in the Photo folder of the card", "None yet: hold R2 + Start, also in a game" }; col_t *c = column("Album", ICON_PHOTO); int i; char b[60];
@@ -217,13 +230,14 @@ static void place_find(void)
    char a[64] = "", b[300] = "", p[900] = ""; int i, k; FILE *h = fopen("/tmp/front_at", "r"); if (!h) return; if (fgets(a, sizeof(a), h) && fgets(b, sizeof(b), h) && fgets(p, sizeof(p), h)) {} fclose(h); a[strcspn(a, "\n")] = b[strcspn(b, "\n")] = p[strcspn(p, "\n")] = 0;
    for (i = 0; i < ncols; i++) if (!strcmp(cols[i].name, a)) { cur = i; cur_at = i; for (k = 0; k < cols[i].count; k++) if (!strcmp(cols[i].it[k].title, b) && (!*p || !cols[i].it[k].path || !strcmp(cols[i].it[k].path, p))) { cols[i].sel = k; cols[i].at = k; break; } break; }
 }
-static const char *empty_text(const col_t *c) { return c == favs ? "Press Y on a game to keep it here." : c == recent ? "Games you play will be listed here." : c->icon == ICON_NOTE ? "Put songs in the Music folder of the card." : c->icon == ICON_FILM ? "Put films in the Movie folder of the card." : "Put EPUB, PDF or text files in the Ebook folder."; }
+static int guarded(void) { return age && (locked || hidden); }      /* is there anything other programs would show? */
+static const char *empty_text(const col_t *c) { return c->hid ? "Nothing here for this age. See Settings, Parental controls." : c == favs ? "Press Y on a game to keep it here." : c == recent ? "Games you play will be listed here." : c->icon == ICON_NOTE ? "Put songs in the Music folder of the card." : c->icon == ICON_FILM ? "Put films in the Movie folder of the card." : "Put EPUB, PDF or text files in the Ebook folder."; }
 static void build(void)
 {
    col_t *c = column("Settings", ICON_GEAR); int i;
    add(c, "Brightness", "", NULL, ICON_SUN, LIGHT, 0); add(c, "Low power mode", "", NULL, ICON_LEAF, LOWP, 0);
    add(c, "Picture detail", "", NULL, ICON_LINES, DETAIL, 0); add(c, "Resume games", "", NULL, ICON_PLAY, RESUME, 0); add(c, "Music volume", "", NULL, ICON_NOTE, TUNEVOL, 0); add(c, "Music in games", "", NULL, ICON_NOTE, TUNES, 0);
-   add(c, "Colour", "", NULL, ICON_PALETTE, THEME, 0); add(c, "Menu sounds", "", NULL, ICON_SOUND, SOUND, 0); add(c, "Start-up show", "", NULL, ICON_SPARK, INTRO, 0); add(c, "Clock", "", NULL, ICON_CLOCK, CLOCK, 0);
+   add(c, "Colour", "", NULL, ICON_PALETTE, THEME, 0); add(c, "Menu sounds", "", NULL, ICON_SOUND, SOUND, 0); add(c, "Start-up show", "", NULL, ICON_SPARK, INTRO, 0); add(c, "Clock", "", NULL, ICON_CLOCK, CLOCK, 0); add(c, "Parental controls", "", NULL, ICON_LOCK, GUARD, 0);
    add(c, "Tutorial", "The buttons, and looking after the card", NULL, ICON_PAD, TOUR, 0);
    { static char about[80]; snprintf(about, sizeof(about), "SF3001 by LukieD4, build %d. Games run on RetroArch.", BUILD);
    add(c, "About", about, NULL, ICON_INFO, ABOUT, 0); } setting_names();
@@ -232,6 +246,12 @@ static void build(void)
    first_sys = ncols; for (i = 0; i < systems; i++) games(i);
    c = column("Tools", ICON_TOOLS); add(c, "Surprise me", "Picks one of your games", NULL, ICON_DICE, LUCKY, 0); add(c, "Sleep", "Any button wakes it", NULL, ICON_MOON, NAP, 0); add(c, "Restart", "Starts the console again", NULL, ICON_POWER, OFF, 0); add(c, "Check-up", "Battery, memory, card and processor", NULL, ICON_PULSE, CHECK, 0); add(c, "RetroArch", "All of its own menus and settings", NULL, ICON_PAD, RETRO, 0); add(c, "Original menu", "Until the console is next switched on", NULL, ICON_DOOR, STOCK, 0);
    cur = recent->count ? first_sys - 1 : ncols > first_sys + 1 ? first_sys : ncols - 1; cur_at = cur;
+}
+
+static void build_new(void)      /* after a change of the Parental controls */
+{
+   int i, k; for (i = 0; i < ncols; i++) { for (k = 0; k < cols[i].count; k++) { free(cols[i].it[k].title); free(cols[i].it[k].note); free(cols[i].it[k].path); } free(cols[i].it); } ncols = 0;
+   while (nevery) { nevery--; free(every[nevery].path); free(every[nevery].title); } while (nstops) free(stops[--nstops].path); hidden = 0; music_was = -2; lock_load(); build(); lock_marks();
 }
 
 /* ---- one picture */
@@ -257,16 +277,17 @@ static void menu_picture(float in)      /* in: 0..1, arriving */
       t = &c->it[i]; if (y > 380) s *= clampf((H - 44 - y) / 50, 0, 1);
       if (p < 0 && p > -1) s *= fabsf(p * 2 + 1);      /* passing behind the row of icons */
       if (p <= -1) s *= clampf((y + 30) / 60, 0, 1);
-      { int xi = (int)x, yi = (int)y, id = (t->icon ? t->icon : c->icon) + 1, note = *t->note != 0, large = near > .5f, s_dark = parts(s * .35f), s_icon = parts(s * (.45f + .55f * near)), s_title = parts(large ? s : s * .72f), s_note = large ? parts(s * .75f * (near * 2 - 1)) : 0;
+      { int xi = (int)x, yi = (int)y, id = (t->icon ? t->icon : c->icon) + 1, note = *note_(t) != 0, large = near > .5f, s_dark = parts(s * .35f), s_icon = parts(s * (.45f + .55f * near)), s_title = parts(large ? s : s * .72f), s_note = large ? parts(s * .75f * (near * 2 - 1)) : 0;
       paint_id(id, xi - 19, yi - 5, s_dark, 0); paint_id(id, xi - 20, yi - 7, s_icon, WHITE_INK);
       if (large && s_title >= 256) { spot.t = t; spot.x = xi + 40; spot.y = yi - 8 - (note ? 6 : 0); }
-      if (large) { text_ink(FONT_BIG, t->title, xi + 40, yi - 8 - (note ? 6 : 0), s_title, s_title * 11 / 20, W - CX - 70); if (note) text_ink(FONT_SMALL, t->note, xi + 41, yi + 21, s_note, s_note * 11 / 20, W - CX - 70); }
-      else text_ink(FONT_MID, t->title, xi + 40, yi, s_title, s_title * 11 / 20, W - CX - 70); }
+      if (large) { text_ink(FONT_BIG, title(t), xi + 40, yi - 8 - (note ? 6 : 0), s_title, s_title * 11 / 20, W - CX - 70); if (note) text_ink(FONT_SMALL, note_(t), xi + 41, yi + 21, s_note, s_note * 11 / 20, W - CX - 70); }
+      else text_ink(FONT_MID, title(t), xi + 40, yi, s_title, s_title * 11 / 20, W - CX - 70); }
    }
    shade = 0;
 }
+static int lease;      /* seconds until the lock shuts again */
 /* top left, quietly: which build this is. It makes room for the red dot of a recording */
-static void build_sign(float in) { char b[24]; snprintf(b, sizeof(b), "build %d", BUILD); text(FONT_SMALL, b, osd.rec ? 42 : 24, 14, in * .5f, 0); }
+static void build_sign(float in) { char b[24]; snprintf(b, sizeof(b), "build %d", BUILD); text(FONT_SMALL, b, osd.rec ? 42 : 24, 14, in * .5f, 0); if (lease) { snprintf(b, sizeof(b), "Open for %d s", lease); text(FONT_SMALL, b, 150, 14, in * .9f, 0); } }
 static void hints(float in, const char *say)
 {
    static const char *h[4] = { "A  Open", "Y  Favourite", "L1 / R1  Jump", "In a game: Start + Select for saves and recording" }; int x = W - 24, k, game = cur >= first_sys - 2 && cur < ncols - 1, tune = mus && mus->pid && mus->on;
@@ -289,7 +310,7 @@ static void letters_ahead(void)
    if (!ahead.n) return;
    rare.busy = 1; if (!pthread_create(&ahead.thread, NULL, ahead_run, NULL)) ahead.on = 1; else rare.busy = 0;
 }
-static void letters_done(void) { if (ahead.on) { ahead.quit = 1; pthread_join(ahead.thread, NULL); ahead.on = 0; } }
+static void letters_done(void) { if (ahead.on) { ahead.quit = 1; pthread_join(ahead.thread, NULL); ahead.on = 0; } ahead.quit = 0; while (ahead.n) free(ahead.names[--ahead.n]); }
 /* ---- how much of the time the processor was idle, for the log */
 static void idle_note(void)
 {
@@ -303,13 +324,13 @@ static int title_lost(const uint16_t *page, int again)
 {
    static int told, letters, solid; int of, empty, bad, x = CX + 40, y; const col_t *c = &cols[cur]; const item_t *t; uint32_t sum = 0, i; const mask_t *m = &masks[FONT_BIG];
    if (!c->count || c->sel < 0 || c->sel >= c->count) return 0;
-   t = &c->it[c->sel]; y = 262 - 8 - (*t->note ? 6 : 0);
+   t = &c->it[c->sel]; y = 262 - 8 - (*note_(t) ? 6 : 0);
    if (c->at != c->sel) { if (!spot.t) return 0; t = spot.t; x = spot.x; y = spot.y; }      /* on its way */
-   bad = line_missing(page, FONT_BIG, t->title, x, y, W - CX - 70, &of, &empty);
+   bad = line_missing(page, FONT_BIG, title(t), x, y, W - CX - 70, &of, &empty);
    if (solid && bad * 4 <= of && !(empty > 1 && of == 0)) return 0;
    for (i = 0; i < 3000; i++) sum = sum * 31 + art[m->at + i]; if (!solid) letters = sum, solid = 1;
    if (bad * 4 <= of && !(empty > 1 && of == 0)) return 0;
-   if (told++ < 40) fprintf(stderr, "[front] title missing%s: %d of %d points, %d letters empty, letters %s; drawn at %d with shadow %d, cut %d, %d letters painted; page %d, %u ms after a rest; note %d, %.24s\n", again ? again == 2 ? " while resting" : " again" : "", bad, of, empty, solid && (int)sum == letters ? "whole" : "CHANGED", big.s, big.dark, big.cut, big.letters, fb.page, t_calm ? now_ms() - t_calm : 0, *t->note != 0, t->title);
+   if (told++ < 40) fprintf(stderr, "[front] title missing%s: %d of %d points, %d letters empty, letters %s; drawn at %d with shadow %d, cut %d, %d letters painted; page %d, %u ms after a rest; note %d, %.24s\n", again ? again == 2 ? " while resting" : " again" : "", bad, of, empty, solid && (int)sum == letters ? "whole" : "CHANGED", big.s, big.dark, big.cut, big.letters, fb.page, t_calm ? now_ms() - t_calm : 0, *note_(t) != 0, title(t));
    return 1;
 }
 /* ---- the background costs most of the time a picture takes. While it stands still it is drawn once and copied after that */
@@ -322,6 +343,7 @@ static void backdrop_kept(uint32_t ms, float power)
    at = ms; how = power; theme = set_theme;
 }
 #include "tour.h"
+#include "guard.h"
 /* ---- windows over the menu: brightness, music volume, clock, check-up */
 static int edit, field, when[5]; static uint32_t clock_rate;
 static void clock_open(void) { time_t s = clock_known() ? time(NULL) : 1798761600; struct tm m; gmtime_r(&s, &m); when[0] = m.tm_mday; when[1] = m.tm_mon + 1; when[2] = m.tm_year + 1900; when[3] = m.tm_hour; when[4] = m.tm_min; field = 3; }
@@ -419,7 +441,7 @@ static void jump(col_t *c, int dir)      /* to the next first letter */
 }
 
 /* Pass our settings on: one line in the emulator's own options, the rest in a small extra settings file */
-static void choices(void)
+static void choices(int game)
 {
    static char in[32768], out[33000]; const char *key = "pcsx_rearmed_gpu_unai_skipline"; size_t n = 0, k = 0; char *p; FILE *h; int seen = 0;
    if ((h = fopen(OPTS, "r"))) { n = fread(in, 1, sizeof(in) - 1, h); fclose(h); } in[n] = 0;
@@ -427,27 +449,33 @@ static void choices(void)
    if (!seen) { if (k && out[k - 1] != '\n') out[k++] = '\n'; k += sprintf(out + k, "%s = \"%s\"\n", key, set_fast || osd.low ? "enabled" : "disabled"); }
    out[k] = 0;
    if (n < sizeof(in) - 1 && strcmp(in, out)) { mkdir(HOME "config", 0777); mkdir(HOME "config/PCSX-ReARMed", 0777); if ((h = fopen(OPTS ".new", "w"))) { int ok = fputs(out, h) >= 0 && !fflush(h) && !fsync(fileno(h)); if (!fclose(h) && ok && !rename(OPTS ".new", OPTS)) card_settle(); } }
-   if ((h = fopen("/tmp/front.cfg", "w"))) { fprintf(h, "savestate_auto_save = \"%s\"\nsavestate_auto_load = \"%s\"\nsavestate_file_compression = \"false\"\nquit_press_twice = \"false\"\nscreenshot_directory = \"" HOME "screenshots\"\n", set_resume ? "true" : "false", set_resume ? "true" : "false"); fclose(h); }
+   if ((h = fopen("/tmp/front.cfg", "w"))) { fprintf(h, "savestate_auto_save = \"%s\"\nsavestate_auto_load = \"%s\"\nsavestate_file_compression = \"false\"\nquit_press_twice = \"false\"\nscreenshot_directory = \"" HOME "screenshots\"\n", set_resume ? "true" : "false", set_resume ? "true" : "false");
+      {      /* RetroArch's own menu, in a game: no other games from there, and for a child or a teen no settings either */
+         static const char *const doors[] = { "menu_show_load_content", "menu_show_load_disc", "content_show_history", "content_show_favorites", "content_show_playlists", "menu_show_restart_retroarch" /* it would come back without these settings */ }; const char *open = game && guarded() ? "false" : "true"; int i;
+         for (i = 0; i < (int)(sizeof(doors) / sizeof(*doors)); i++) fprintf(h, "%s = \"%s\"\n", doors[i], open); fprintf(h, "kiosk_mode_enable = \"%s\"\n", game && (age == AGE_CHILD || age == AGE_TEEN) ? "true" : "false");
+      }
+      fclose(h); }
 }
 
 int main(int argc, char **argv)
 {
-   int first = 0, resting = 0, boot = 0, failed = 0, media = 0, off = 0, cold = 0, dimmed = 0, calm = 0, dirty = 0, greeted = 0, was_low = 0, had_card = 0, shots = -1, lost = 0, tries = 0; uint32_t osd_at = 0, beat = 0, checks = 0, wrong = 0, looks = 0, idle, told = 0, saved_at, drift; long sign = 0; int i, code = 0, frames = 0; uint32_t t0, last, held = 0xffff, next = 0, ready, said = 0; item_t *go = NULL; const char *say = NULL; uint32_t work = 0, worst = 0;
-   for (i = 1; i < argc; i++) { boot |= !strcmp(argv[i], "boot"); failed |= !strcmp(argv[i], "failed"); off |= !strcmp(argv[i], "off"); media |= !strcmp(argv[i], "media"); }
+   int first = 0, resting = 0, boot = 0, failed = 0, media = 0, stock = 0, off = 0, cold = 0, dimmed = 0, calm = 0, dirty = 0, greeted = 0, was_low = 0, had_card = 0, shots = -1, lost = 0, tries = 0; uint32_t osd_at = 0, beat = 0, checks = 0, wrong = 0, looks = 0, idle, told = 0, saved_at, drift; long sign = 0; int i, code = 0, frames = 0; uint32_t t0, last, held = 0xffff, next = 0, ready, said = 0; item_t *go = NULL; const char *say = NULL; uint32_t work = 0, worst = 0;
+   for (i = 1; i < argc; i++) { boot |= !strcmp(argv[i], "boot"); failed |= !strcmp(argv[i], "failed"); off |= !strcmp(argv[i], "off"); media |= !strcmp(argv[i], "media"); stock |= !strcmp(argv[i], "stock"); }
    if (getenv("FRONT_FILM")) film_ms = atoi(getenv("FRONT_FILM"));
    signal(SIGTERM, on_signal); signal(SIGINT, on_signal); signal(SIGHUP, on_signal);
    mkdir(MINE, 0777); load_settings(); cold = boot; first = cold && access(MINE TOUR_SEEN, F_OK) && errno == ENOENT; boot = boot && set_intro; clock_begin(); played_begin(); srand((unsigned)time(NULL) ^ now_ms() * 7919u); clock_rate = processor_mhz(); tables();
    if (!screen_open()) { fprintf(stderr, "[front] no screen: %s\n", strerror(errno)); return 1; }
    sound_open(); t0 = last = now_ms();
    if (boot) { set_light(0); play(SND_CHIME); name_picture(.35f, 0); }
-   if (music_there()) mus->page = 0; music_loud(); read_systems(); lock_load(); build(); lock_marks(); if (media) place_find();
+   if (music_there()) mus->page = 0; music_loud(); read_systems(); unlink(LOCK_ONE); lock_load(); build(); lock_marks(); if (media) place_find();
    for (i = 0; i < ncols; i++) fprintf(stderr, "[front] %s: %d\n", cols[i].name, cols[i].count);
+   if (lk.on) fprintf(stderr, "[front] parental controls: %s, %d with a padlock, %d hidden, %d allowed\n", age_word[age], locked, hidden, nfine);
    fprintf(stderr, "[front] lists ready in %u ms, %d pages; processor %u MHz\n", now_ms() - t0, fb.pages, clock_rate); mlockall(MCL_CURRENT);      /* keep working after the card is pulled out */
    idle = saved_at = drift = now_ms();
    if (!boot) t0 = now_ms() - 2800;
    ready = 2800; if (failed) { say = media ? "That file could not be opened." : "That game did not start. The card may not hold all of it, or this emulator cannot run it."; said = now_ms(); }
    if (off) { say = "The console did not restart. Everything is saved: you can use the power switch."; said = now_ms(); }
-   letters_ahead(); idle_note();
+   letters_ahead(); idle_note(); if (stock && (!guarded() || lock_ask(drift, "Original menu", NULL))) code = 12;
    while (!stop && !code)
    {
       uint32_t t = now_ms(), at = t - t0, b = buttons(), press, spent; float dt = (t - last) / 1000.f, k, in = ease((at - (float)ready) / 450); col_t *c; struct timespec a, z;
@@ -456,7 +484,7 @@ int main(int argc, char **argv)
       held = b;
       if (t - osd_at > 250 || !osd_at)      /* news from the message service */
       {
-         osd_at = t | 1; osd_read(); if (music_row()) sign = 0; if (osd.there && osd.shots != shots) { if (shots >= 0) { album_again(); sign = 0; } shots = osd.shots; }
+         osd_at = t | 1; osd_read(); if (music_row()) sign = 0; if ((i = lock_left()) != lease) { if (!i || !lease) lock_marks(); lease = i; sign = 0; } if (osd.there && osd.shots != shots) { if (shots >= 0) { album_again(); sign = 0; } shots = osd.shots; }
          if (osd.there)
          {
             if (!osd.menu && t - told > 1500) { told = t; if (!greeted) { if (cold && set_level > 0 && access(MINE "light.txt", F_OK)) tell("light %d", set_level); else { set_level = osd.base; dirty = 1; } set_cap = osd.cap; } tell("menu 1"); tell("guess %d", clock_guess); tell("low %s", set_low == 1 ? "on" : set_low == 2 ? "off" : "auto"); greeted = 1; }
@@ -492,19 +520,25 @@ int main(int argc, char **argv)
       else if (press & UP) step(c, -1); else if (press & DOWN) step(c, 1); else if (press & L1) jump(c, -1); else if (press & R1) jump(c, 1);
       else if (press & BTN_Y && c->count && c->it[c->sel].act == PLAY)
       {
-         char name[96]; int did; snprintf(name, sizeof(name), "%s", simple(c->it[c->sel].title)); did = fav_toggle(&c->it[c->sel]); play(did ? SND_OPEN : SND_BACK);
+         char name[96]; int did; snprintf(name, sizeof(name), "%s", simple(title(&c->it[c->sel]))); did = fav_toggle(&c->it[c->sel]); play(did ? SND_OPEN : SND_BACK);
          if (osd.there) tell("toast heart|%s|%s", did > 0 ? "Added to favourites" : did ? "Favourites is full" : "Removed from favourites", name); else { say = did > 0 ? "Added to Favourites." : did ? "Favourites is full." : "Removed from Favourites."; said = t; press = 0; }
       }
       else if (press & BTN_A && c->count)
       {
          item_t *s = &c->it[c->sel];
-         if (s->lock || (s->act == STOCK && locked)) { int ok = lock_ask(drift, s->title); lock_marks(); held = 0xffff; sign = calm = 0; idle = last = now_ms(); if (!ok) continue; }      /* the original menu shows the same folders */
+         if (s->act == GUARD)
+         {
+            if (!lk.on) { say = "First set a passcode in the PC app: The card, Set passcode."; said = t; play(SND_BACK); continue; }
+            if (lock_pass(drift, "Parental controls") && guard(drift)) { letters_done(); i = c->sel; build_new(); cur = 0; cur_at = 0; cols[0].sel = i; cols[0].at = i; letters_ahead(); }
+            held = 0xffff; sign = calm = 0; osd_at = 0; idle = last = now_ms(); continue;
+         }
+         if (s->lock || ((s->act == STOCK || s->act == RETRO) && guarded())) { int ok = lock_ask(drift, title(s), s->path); lock_marks(); held = 0xffff; sign = calm = osd_at = 0; idle = last = now_ms(); if (!ok) continue; }      /* the other menus show the same folders */
          if (s->act == LIGHT) { if (set_level < 0) set_level = osd.there ? osd.base : 75; if (set_cap > set_level) set_cap = set_level; edit = E_LIGHT; play(SND_OPEN); } else if (s->act == TUNEVOL) { if (osd.there) { edit = E_TUNE; play(SND_OPEN); } } else if (s->act == TOUR) { tour(drift); held = 0xffff; sign = calm = 0; idle = last = now_ms(); continue; } else if (s->act == CLOCK) { clock_open(); edit = E_CLOCK; play(SND_OPEN); } else if (s->act == CHECK) { clock_rate = processor_mhz(); edit = E_CHECK; play(SND_OPEN); }
          else if (s->act == LOWP) { set_low = (set_low + 1) % 3; play(SND_OPEN); tell("low %s", set_low == 1 ? "on" : set_low == 2 ? "off" : "auto"); }
          else if (s->act == LUCKY)
          {
-            int n = 0, r; for (i = first_sys; i < ncols - 1; i++) n += cols[i].count;
-            if (n) { r = (int)(rand() / (RAND_MAX + 1.) * n); for (i = first_sys; r >= cols[i].count; i++) r -= cols[i].count; cur = i; cols[i].sel = r; if (fabsf(cols[i].at - r) > 14) cols[i].at = r + (cols[i].at > r ? 14 : -14); play(SND_OPEN); }
+            int n = 0, r, k, shut = lock_shut(); for (i = first_sys; i < ncols - 1; i++) for (k = 0; k < cols[i].count; k++) n += !(shut && cols[i].it[k].lock);      /* not one with a padlock */
+            if (n) { r = (int)(rand() / (RAND_MAX + 1.) * n); for (i = first_sys, k = 0; ; k++) { if (k == cols[i].count) { i++; k = -1; continue; } if (!(shut && cols[i].it[k].lock) && !r--) break; } r = k; cur = i; cols[i].sel = r; if (fabsf(cols[i].at - r) > 14) cols[i].at = r + (cols[i].at > r ? 14 : -14); play(SND_OPEN); }
          }
          if (s->act == THEME) { set_theme = (set_theme + 1) % THEMES; play(SND_OPEN); } else if (s->act == SOUND) { set_sound = !set_sound; play(SND_OPEN); } else if (s->act == INTRO) { set_intro = !set_intro; play(SND_OPEN); }
          else if (s->act == RETRO) code = 11; else if (s->act == STOCK) code = 12; else if (s->act == OFF) code = 13; else if (s->act == NAP) { nap(t, 1); held = 0xffff; last = now_ms(); continue; }
@@ -547,7 +581,7 @@ int main(int argc, char **argv)
       }
       if (go) { FILE *h = fopen("/tmp/front_run", "w"); if (h) { if (code == 14) fprintf(h, "%s\n%s\n", kinds[go->sys].kind, go->path); else { fprintf(h, HOME "cores/%s\n%s\n", sys[go->sys].core, go->path); remember(go); } fclose(h); } else code = 1; }
       if (code == 14) place_keep();
-      choices(); clock_save(code == 13 && !clock_guess); if (dirty) save_settings();
+      choices(code == 10); clock_save(code == 13 && !clock_guess); if (dirty) save_settings();
       if (go && code == 10) { long s = played_for(go->path); if (s >= 60) tell("toast pad|%s|%s played", simple(go->title), long_time(s)); else tell("toast pad|%s|Start + Select: saves and recording", simple(go->title)); }
       if (code == 12 && music_there()) mus->cmd = MC_QUIT;      /* the original menu cannot play along */
       tell("menu 0");
